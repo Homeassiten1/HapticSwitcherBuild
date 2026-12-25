@@ -27,7 +27,7 @@ done
 echo "== 编译 Swift App Intents"
 CONSTVALS="$B/HapticIntents.swiftconstvalues"
 cat > "$B/protocols.txt" <<'EOF'
-["AppIntents.AppIntent", "AppIntents.AppEnum", "AppIntents.AppEntity", "AppIntents.EntityQuery", "AppIntents.AppShortcutsProvider"]
+["AppIntent", "AppEnum", "AppEntity", "EntityQuery", "AppShortcutsProvider"]
 EOF
 cat "$B/protocols.txt"
 
