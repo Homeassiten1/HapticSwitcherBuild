@@ -1,0 +1,29 @@
+name: build-ios
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链信息
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --find swiftc
+
+      - name: 编译
+        run: |
+          chmod +x build_macos.sh
+          ./build_macos.sh
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: HapticSwitcher-app
+          path: out/HapticSwitcher.app.zip
+          if-no-files-found: error
