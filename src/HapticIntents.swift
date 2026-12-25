@@ -2,11 +2,21 @@ import AppIntents
 import Foundation
 
 // MARK: - 公共执行体
+// 注意：perform() 不要碰任何 @MainActor 状态，否则系统会为了满足隔离把 App 拉到前台，
+// 后台运行就会失败。
 
 @available(iOS 16.0, *)
 enum HapticRunner {
-    static func apply(_ target: Int32, _ state: Int32) -> Bool {
-        return HapticBridgeApply(target, state) != 0
+    /// 返回 (是否成功, 诊断码)，诊断码：OK-cf / OK-file / FAIL-perm / FAIL-file / FAIL-readback
+    static func apply(_ target: Int32, _ state: Int32) -> (Bool, String) {
+        var buf = [CChar](repeating: 0, count: 64)
+        let ok = HapticBridgeApplyEx(target, state, &buf, 64)
+        let code = String(cString: buf)
+        return (ok != 0, code.isEmpty ? "FAIL-unknown" : code)
+    }
+
+    static func log(_ msg: String) {
+        msg.withCString { HapticBridgeLog($0) }
     }
 }
 
@@ -20,9 +30,11 @@ struct RingHapticOnIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(0, 1)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "响铃触感已打开" : "响铃触感写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 响铃 开 开始")
+        let (ok, code) = HapticRunner.apply(0, 1)
+        let text = "响铃触感 开 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "响铃触感已打开（\(code)）" : "响铃触感失败：\(code)"))
     }
 }
 
@@ -34,9 +46,11 @@ struct RingHapticOffIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(0, 0)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "响铃触感已关闭" : "响铃触感写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 响铃 关 开始")
+        let (ok, code) = HapticRunner.apply(0, 0)
+        let text = "响铃触感 关 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "响铃触感已关闭（\(code)）" : "响铃触感失败：\(code)"))
     }
 }
 
@@ -50,9 +64,11 @@ struct SilentHapticOnIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(1, 1)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "静音触感已打开" : "静音触感写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 静音 开 开始")
+        let (ok, code) = HapticRunner.apply(1, 1)
+        let text = "静音触感 开 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "静音触感已打开（\(code)）" : "静音触感失败：\(code)"))
     }
 }
 
@@ -64,9 +80,11 @@ struct SilentHapticOffIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(1, 0)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "静音触感已关闭" : "静音触感写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 静音 关 开始")
+        let (ok, code) = HapticRunner.apply(1, 0)
+        let text = "静音触感 关 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "静音触感已关闭（\(code)）" : "静音触感失败：\(code)"))
     }
 }
 
@@ -80,9 +98,11 @@ struct SystemHapticOnIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(2, 1)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "系统触感反馈已打开" : "系统触感反馈写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 系统 开 开始")
+        let (ok, code) = HapticRunner.apply(2, 1)
+        let text = "系统触感反馈 开 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "系统触感反馈已打开（\(code)）" : "系统触感反馈失败：\(code)"))
     }
 }
 
@@ -94,9 +114,11 @@ struct SystemHapticOffIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let ok = HapticRunner.apply(2, 0)
-        return .result(dialog: IntentDialog(stringLiteral: ok ? "系统触感反馈已关闭" : "系统触感反馈写入失败"))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 系统 关 开始")
+        let (ok, code) = HapticRunner.apply(2, 0)
+        let text = "系统触感反馈 关 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "系统触感反馈已关闭（\(code)）" : "系统触感反馈失败：\(code)"))
     }
 }
 
@@ -110,10 +132,17 @@ struct AllHapticOnIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 全部 开 开始")
         var okCount = 0
-        for i in 0..<3 where HapticRunner.apply(Int32(i), 1) { okCount += 1 }
-        return .result(dialog: IntentDialog(stringLiteral: "已打开 \(okCount)/3 个触感开关"))
+        var codes: [String] = []
+        for i in 0..<3 {
+            let (ok, code) = HapticRunner.apply(Int32(i), 1)
+            if ok { okCount += 1 }
+            codes.append(code)
+        }
+        let text = "全部触感 开 \(okCount)/3 · \(codes.joined(separator: ","))"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: text))
     }
 }
 
@@ -125,10 +154,17 @@ struct AllHapticOffIntent: AppIntent {
 
     init() {}
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 全部 关 开始")
         var okCount = 0
-        for i in 0..<3 where HapticRunner.apply(Int32(i), 0) { okCount += 1 }
-        return .result(dialog: IntentDialog(stringLiteral: "已关闭 \(okCount)/3 个触感开关"))
+        var codes: [String] = []
+        for i in 0..<3 {
+            let (ok, code) = HapticRunner.apply(Int32(i), 0)
+            if ok { okCount += 1 }
+            codes.append(code)
+        }
+        let text = "全部触感 关 \(okCount)/3 · \(codes.joined(separator: ","))"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: text))
     }
 }
 

@@ -445,6 +445,56 @@ static BOOL IsScalar(id v) {
     return ok;
 }
 
+// v2.7：给快捷指令用的「带诊断码」写入。后台拉起时进程随时可能被挂起，
+// 所以每一步都同步落盘 + 回读校验，返回明确状态码，屏幕上就能看到结果。
+- (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle {
+    if (![self canWritePrefs]) {
+        [self appendLog:@"intent FAIL-perm 没有 Preferences 写权限"];
+        return @"FAIL-perm";
+    }
+    NSDictionary *m = [self learnedMappingForToggle:toggle];
+    if (!m) {
+        [self appendLog:@"intent FAIL-nokey 没有键映射"];
+        return @"FAIL-nokey";
+    }
+    NSString *domain = m[@"domain"];
+    NSString *key = m[@"key"];
+    CFStringRef app = (__bridge CFStringRef)domain;
+    CFStringRef k = (__bridge CFStringRef)key;
+    CFBooleanRef b = value ? kCFBooleanTrue : kCFBooleanFalse;
+
+    // 第一步：cfprefsd（Settings/SpringBoard 读的就是这里）
+    CFPreferencesSetAppValue(k, b, app);
+    BOOL synced = CFPreferencesAppSynchronize(app);
+    usleep(150000);
+    id v = ReadDomainValue(domain, key);
+    BOOL landed = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
+    [self appendLog:[NSString stringWithFormat:@"intent cfprefs %@.%@=%d sync=%d landed=%d", domain, key, value, synced, landed]];
+    if (landed) {
+        [self postChangeNotifications];
+        usleep(200000);
+        return @"OK-cf";
+    }
+
+    // 第二步：直接落盘
+    NSString *path = [kPrefsDir stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
+    NSMutableDictionary *plist = [NSMutableDictionary dictionaryWithContentsOfFile:path];
+    if (!plist) plist = [NSMutableDictionary dictionary];
+    plist[key] = @(value);
+    BOOL wrote = [plist writeToFile:path atomically:YES];
+    [self appendLog:[NSString stringWithFormat:@"intent file %@.%@=%d wrote=%d", domain, key, value, wrote]];
+    if (!wrote) return @"FAIL-file";
+
+    CFPreferencesSetAppValue(k, b, app);
+    CFPreferencesAppSynchronize(app);
+    usleep(150000);
+    v = ReadDomainValue(domain, key);
+    landed = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
+    [self postChangeNotifications];
+    usleep(200000);
+    return landed ? @"OK-file" : @"FAIL-readback";
+}
+
 - (BOOL)writeBool:(BOOL)value forToggle:(HapticToggle)toggle error:(NSString **)error {
     if (![self canWritePrefs]) {
         if (error) *error = @"没有 /var/mobile/Library/Preferences 写权限，必须用 TrollStore 安装（需要 no-sandbox 权限）";

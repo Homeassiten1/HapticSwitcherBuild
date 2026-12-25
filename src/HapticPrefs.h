@@ -44,6 +44,7 @@ extern NSString *const kHapticDidChangeNotification;
 // 读写
 - (BOOL)readBoolForToggle:(HapticToggle)toggle;
 - (BOOL)writeBool:(BOOL)value forToggle:(HapticToggle)toggle error:(NSString **)error;
+- (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle;   // 返回诊断码：OK-cf / OK-file / FAIL-perm / FAIL-file / FAIL-readback
 - (BOOL)writeSingleValue:(BOOL)value domain:(NSString *)domain key:(NSString *)key;
 
 // 扫描 / 学习
