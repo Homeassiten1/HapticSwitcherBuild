@@ -26,12 +26,20 @@ done
 
 echo "== 编译 Swift App Intents"
 CONSTVALS="$B/HapticIntents.swiftconstvalues"
-xcrun --sdk iphoneos swiftc --version | sed 's/^/  ver: /'
-xcrun --sdk iphoneos swiftc -frontend -help-hidden 2>&1 | grep -i 'const' | head -20 | sed 's/^/  help: /' || true
+cat > "$B/protocols.txt" <<'PLIST'
+AppIntents.AppIntent
+AppIntents.AppEnum
+AppIntents.AppEntity
+AppIntents.AppShortcut
+AppIntents.AssistantIntent
+AppIntents.EntityQuery
+AppIntents.AppIntentResult
+PLIST
 
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
   -parse-as-library -O -import-objc-header src/HapticBridge.h \
-  -Xfrontend -emit-const-values -Xfrontend -emit-const-values-path -Xfrontend "$CONSTVALS" \
+  -Xfrontend -const-gather-protocols-file -Xfrontend "$B/protocols.txt" \
+  -Xfrontend -emit-const-values-path -Xfrontend "$CONSTVALS" \
   -c src/HapticIntents.swift -o "$B/HapticIntents.o"
 echo "  ok HapticIntents.swift"
 if [ -e "$CONSTVALS" ]; then ls -l "$CONSTVALS" | sed 's/^/  /'; head -c 400 "$CONSTVALS" | sed 's/^/  cval: /'; else echo "  (没有 const values 文件)"; fi
