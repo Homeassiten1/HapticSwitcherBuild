@@ -32,7 +32,7 @@ EOF
 cat "$B/protocols.txt"
 
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
-  -parse-as-library -O -import-objc-header src/HapticBridge.h \
+  -module-name HapticSwitcher -parse-as-library -O -import-objc-header src/HapticBridge.h \
   -Xfrontend -const-gather-protocols-file -Xfrontend "$B/protocols.txt" \
   -Xfrontend -emit-const-values-path -Xfrontend "$CONSTVALS" \
   -c src/HapticIntents.swift -o "$B/HapticIntents.o"
@@ -58,7 +58,7 @@ XCV=$(xcodebuild -version | awk '/Build version/{print $3}')
 TOOLCHAIN=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain
 echo "xcode-version=$XCV toolchain=$TOOLCHAIN"
 echo "src/HapticIntents.swift" > "$B/srcs.txt"
-: > "$B/constvals.txt"
+echo "  constvals list: $(cat "$B/constvals.txt")"
 xcrun appintentsmetadataprocessor \
   --output "$APP" \
   --toolchain-dir "$TOOLCHAIN" \
