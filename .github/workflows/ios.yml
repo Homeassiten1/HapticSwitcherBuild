@@ -4,29 +4,13 @@ on:
   workflow_dispatch:
 
 jobs:
-  build13:
-    runs-on: macos-13
-    steps:
-      - uses: actions/checkout@v4
-      - run: chmod +x build_macos.sh && ./build_macos.sh
-      - uses: actions/upload-artifact@v4
-        with: {name: app-13, path: out/HapticSwitcher.app.zip, if-no-files-found: error}
-
-  build14:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - run: chmod +x build_macos.sh && ./build_macos.sh
-      - uses: actions/upload-artifact@v4
-        with: {name: app-14, path: out/HapticSwitcher.app.zip, if-no-files-found: error}
-
-  build15intel:
+  build:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: chmod +x build_macos.sh && ./build_macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: app-15intel
+          name: app
           path: out/HapticSwitcher.app.zip
           if-no-files-found: error

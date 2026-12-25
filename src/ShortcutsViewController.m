@@ -2,7 +2,7 @@
 #import "HapticPrefs.h"
 
 @interface ShortcutsViewController ()
-@property (nonatomic, strong) NSArray<NSArray<NSString *> *> *items;   // @[标题, URL]
+@property (nonatomic, strong) NSArray<NSString *> *items;
 @end
 
 @implementation ShortcutsViewController
@@ -15,17 +15,14 @@
     [super viewDidLoad];
     self.title = @"快捷指令";
     self.items = @[
-        @[@"全部打开", @"hapticsw://all/on"],
-        @[@"全部关闭", @"hapticsw://all/off"],
-        @[@"响铃触感 开", @"hapticsw://ring/on"],
-        @[@"响铃触感 关", @"hapticsw://ring/off"],
-        @[@"静音触感 开", @"hapticsw://silent/on"],
-        @[@"静音触感 关", @"hapticsw://silent/off"],
-        @[@"系统触感 开", @"hapticsw://system/on"],
-        @[@"系统触感 关", @"hapticsw://system/off"],
-        @[@"响铃触感 翻转", @"hapticsw://ring/toggle"],
-        @[@"静音触感 翻转", @"hapticsw://silent/toggle"],
-        @[@"系统触感 翻转", @"hapticsw://system/toggle"],
+        @"系统触感反馈 开",
+        @"系统触感反馈 关",
+        @"静音触感 开",
+        @"静音触感 关",
+        @"响铃触感 开",
+        @"响铃触感 关",
+        @"全部触感 开",
+        @"全部触感 关",
     ];
 }
 
@@ -36,33 +33,23 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @"点一行＝复制该条链接";
+    return @"「快捷指令」App 里可直接添加的动作";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"在「快捷指令」里新建快捷指令 → 添加操作「打开 URL」→ 粘贴这里的链接即可控制对应开关。";
+    return @"「快捷指令」→ 新建 → 搜索「触感开关」→ 选上面任意一条。动作在后台执行，不会跳回本 App。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    cell.textLabel.text = self.items[indexPath.row][0];
-    cell.textLabel.textColor = UIColor.systemBlueColor;
-    cell.detailTextLabel.text = self.items[indexPath.row][1];
-    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    cell.detailTextLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.textLabel.text = self.items[indexPath.row];
+    cell.textLabel.textColor = UIColor.labelColor;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *url = self.items[indexPath.row][1];
-    UIPasteboard.generalPasteboard.string = url;
-
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已复制"
-                                                               message:[NSString stringWithFormat:@"%@\n\n去「快捷指令」→ 新建 → 加「打开 URL」→ 粘贴。", url]
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end

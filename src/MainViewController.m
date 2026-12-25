@@ -106,7 +106,7 @@
         } else {
             sc.textLabel.text = @"快捷指令";
             sc.textLabel.textColor = UIColor.systemPurpleColor;
-            sc.detailTextLabel.text = @"复制链接，用「打开 URL」控制开关";
+            sc.detailTextLabel.text = @"三个开关可在「快捷指令」里单独控制";
         }
         sc.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return sc;
