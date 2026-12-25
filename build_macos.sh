@@ -25,10 +25,25 @@ for f in src/*.m; do
 done
 
 echo "== 编译 Swift App Intents"
+CONSTVALS="$B/HapticIntents.swiftconstvalues"
+cat > "$B/protocols.txt" <<'PLIST'
+AppIntents.AppIntent
+AppIntents.AppEnum
+AppIntents.AppEntity
+AppIntents.AppShortcut
+AppIntents.AssistantIntent
+AppIntents.EntityQuery
+PLIST
+xcrun --sdk iphoneos swiftc -frontend -help-hidden 2>&1 | grep -i 'const-value' | head -5 | sed 's/^/  help: /' || true
+
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
   -parse-as-library -O -import-objc-header src/HapticBridge.h \
+  -Xfrontend -emit-const-values-path -Xfrontend "$CONSTVALS" \
+  -Xfrontend -const-gather-protocols-list -Xfrontend "$B/protocols.txt" \
   -c src/HapticIntents.swift -o "$B/HapticIntents.o"
 echo "  ok HapticIntents.swift"
+ls -l "$CONSTVALS" 2>/dev/null | sed 's/^/  /' || echo "  (没有 const values 文件)"
+echo "$CONSTVALS" > "$B/constvals.txt"
 
 echo "== 链接（用 swiftc 驱动，自动带上 Swift 运行库）"
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
