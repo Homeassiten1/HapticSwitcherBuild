@@ -43,17 +43,30 @@ printf 'APPL????' > "$APP/PkgInfo"
 sips -z 120 120 icon.png --out "$APP/AppIcon60x60@2x.png" >/dev/null
 sips -z 180 180 icon.png --out "$APP/AppIcon60x60@3x.png" >/dev/null
 
-echo "== App Intents 元数据工具"
-xcrun appintentsmetadataprocessor --help 2>&1 | head -80 || true
-
-echo "== 生成 Metadata.appintents"
-set +e
+echo "== App Intents 元数据"
+XCV=$(xcodebuild -version | awk '/Build version/{print $3}')
+TOOLCHAIN=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain
+echo "xcode-version=$XCV toolchain=$TOOLCHAIN"
+echo "src/HapticIntents.swift" > "$B/srcs.txt"
+: > "$B/constvals.txt"
 xcrun appintentsmetadataprocessor \
   --output "$APP" \
+  --toolchain-dir "$TOOLCHAIN" \
   --module-name HapticSwitcher \
-  --binary-file "$APP/HapticSwitcher" \
-  --source-files src/HapticIntents.swift 2>&1 | tail -40
-set -e
+  --sdk-root "$SDK" \
+  --xcode-version "$XCV" \
+  --platform-family iOS \
+  --deployment-target 14.0 \
+  --target-triple arm64-apple-ios14.0 \
+  --source-file-list "$B/srcs.txt" \
+  --swift-const-vals-list "$B/constvals.txt" \
+  --force 2>&1 | tail -30
+
+if [ ! -e "$APP/Metadata.appintents" ]; then
+  echo "ERROR: Metadata.appintents 未生成"
+  exit 1
+fi
+echo "  Metadata.appintents OK"
 
 echo "== 检查产物"
 find "$APP" -maxdepth 3 -name "*.appintents" -o -maxdepth 3 -name "Metadata.appintents" | sed 's/^/  /'
