@@ -448,10 +448,8 @@ static BOOL IsScalar(id v) {
 // v2.7：给快捷指令用的「带诊断码」写入。后台拉起时进程随时可能被挂起，
 // 所以每一步都同步落盘 + 回读校验，返回明确状态码，屏幕上就能看到结果。
 - (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle {
-    if (![self canWritePrefs]) {
-        [self appendLog:@"intent FAIL-perm 没有 Preferences 写权限"];
-        return @"FAIL-perm";
-    }
+    BOOL perm = [self canWritePrefs];
+    [self appendLog:[NSString stringWithFormat:@"intent perm=%d（access 检查，仅作参考，不阻断）", perm]];
     NSDictionary *m = [self learnedMappingForToggle:toggle];
     if (!m) {
         [self appendLog:@"intent FAIL-nokey 没有键映射"];
@@ -483,7 +481,7 @@ static BOOL IsScalar(id v) {
     plist[key] = @(value);
     BOOL wrote = [plist writeToFile:path atomically:YES];
     [self appendLog:[NSString stringWithFormat:@"intent file %@.%@=%d wrote=%d", domain, key, value, wrote]];
-    if (!wrote) return @"FAIL-file";
+    if (!wrote) return perm ? @"FAIL-file" : @"FAIL-perm";
 
     CFPreferencesSetAppValue(k, b, app);
     CFPreferencesAppSynchronize(app);
@@ -492,7 +490,7 @@ static BOOL IsScalar(id v) {
     landed = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
     [self postChangeNotifications];
     usleep(200000);
-    return landed ? @"OK-file" : @"FAIL-readback";
+    return landed ? @"OK-file" : (perm ? @"FAIL-readback" : @"FAIL-perm");
 }
 
 - (BOOL)writeBool:(BOOL)value forToggle:(HapticToggle)toggle error:(NSString **)error {
