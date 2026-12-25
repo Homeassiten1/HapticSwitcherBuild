@@ -53,8 +53,9 @@ struct SetHapticIntent: AppIntent {
         let st: Int32 = state == .on ? 1 : (state == .off ? 0 : 2)
         let ok = HapticBridgeApply(idx, st) != 0
         let name = target == .ring ? "响铃触感" : (target == .silent ? "静音触感" : "系统触感")
-        return .result(dialog: ok ? "\(name)已\(state == .toggle ? "切换" : (state == .on ? "打开" : "关闭"))"
-                                  : "\(name)写入失败，请检查 TrollStore 安装")
+        let action = state == .toggle ? "切换" : (state == .on ? "打开" : "关闭")
+        let text = ok ? "\(name)已\(action)" : "\(name)写入失败，请检查 TrollStore 安装"
+        return .result(dialog: IntentDialog(stringLiteral: text))
     }
 }
 
