@@ -26,13 +26,10 @@ done
 
 echo "== 编译 Swift App Intents"
 CONSTVALS="$B/HapticIntents.swiftconstvalues"
-printf 'AppIntents.AppIntent
-AppIntents.AppEnum
-AppIntents.AppEntity
-AppIntents.EntityQuery
-AppIntents.AppShortcutsProvider
-' > "$B/protocols.txt"
-od -c "$B/protocols.txt" | head -6
+cat > "$B/protocols.txt" <<'EOF'
+["AppIntents.AppIntent", "AppIntents.AppEnum", "AppIntents.AppEntity", "AppIntents.EntityQuery", "AppIntents.AppShortcutsProvider"]
+EOF
+cat "$B/protocols.txt"
 
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
   -parse-as-library -O -import-objc-header src/HapticBridge.h \
