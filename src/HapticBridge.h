@@ -25,3 +25,12 @@ int HapticBridgeSilentSet(int silent, char *code, int codeLen);
 
 /// 静音诊断（类/实例/方法清单/当前值）写入 buf
 int HapticBridgeSilentReport(char *buf, int buflen);
+
+/// 睡眠联动·关振动：把「响铃模式 触感反馈」「静音模式 触感反馈」都写 0，
+/// 并把写之前的值记进 NSUserDefaults（只记第一次，重复调用不会覆盖原值）
+/// 返回 1 成功 / 0 失败；code 回填 OK-sleep / FAIL-ring / FAIL-silent
+int HapticBridgeSleepMuteVibration(char *code, int codeLen);
+
+/// 睡眠联动·恢复振动：把上次记下的原值写回去；没有记录则两个都恢复成 1（开）
+/// 返回 1 成功 / 0 失败；code 回填 OK-restore / FAIL-ring / FAIL-silent / OK-restore-default
+int HapticBridgeSleepRestoreVibration(char *code, int codeLen);

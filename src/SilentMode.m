@@ -1,5 +1,5 @@
 //
-//  SilentMode.m  (v4.7)
+//  SilentMode.m  (v4.8)
 //  真·静音 / 响铃。
 //
 //  证据链（全部来自真机日志 + GitHub 头文件/反编译）：
@@ -430,10 +430,12 @@ int HMSilentSet(int silent, NSString **detail) {
         if (detail) *detail = @"";
         int want = silent ? 1 : 0;
 
-        // 开局先测一次真实状态
+        // 开局先测真实状态：探针本身会抖，必须连续两次一致才算"已是目标状态"，
+        // 否则会出现"什么都没做却报成功"的假结果（v4.7 真机日志里见过）
         int apBefore = HMSilentAudioProbe();
-        HMLog(@"静音 起始 音频探针=%d", apBefore);
-        if (apBefore == want) {
+        int apAgain = HMSilentAudioProbe();
+        HMLog(@"静音 起始 音频探针=%d/%d", apBefore, apAgain);
+        if (apBefore == want && apAgain == want) {
             if (detail) *detail = @"已是目标状态";
             return 0;
         }

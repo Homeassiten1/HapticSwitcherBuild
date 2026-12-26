@@ -167,6 +167,59 @@ struct SilentModeOffIntent: AppIntent {
     }
 }
 
+// MARK: - 睡眠联动（专注模式「睡眠」自动搭配）
+
+@available(iOS 16.0, *)
+enum SleepRunner {
+    /// 关振动：把「响铃模式 触感反馈」「静音模式 触感反馈」都写 0，并记住原值
+    static func mute() -> (Bool, String) {
+        var buf = [CChar](repeating: 0, count: 64)
+        let ok = HapticBridgeSleepMuteVibration(&buf, 64)
+        let code = String(cString: buf)
+        return (ok != 0, code.isEmpty ? "FAIL-unknown" : code)
+    }
+
+    /// 恢复：把上次记下的原值写回去
+    static func restore() -> (Bool, String) {
+        var buf = [CChar](repeating: 0, count: 64)
+        let ok = HapticBridgeSleepRestoreVibration(&buf, 64)
+        let code = String(cString: buf)
+        return (ok != 0, code.isEmpty ? "FAIL-unknown" : code)
+    }
+}
+
+@available(iOS 16.0, *)
+struct SleepVibrationMuteIntent: AppIntent {
+    static var title: LocalizedStringResource = "睡眠模式 关振动"
+    static var description = IntentDescription("关掉「响铃时振动」和「静音时振动」，并记住原来的值，供睡眠结束后恢复")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 睡眠 关振动 开始")
+        let (ok, code) = SleepRunner.mute()
+        let text = "睡眠模式 关振动 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "振动已关闭，原值已记录（\(code)）" : "关振动失败：\(code)"))
+    }
+}
+
+@available(iOS 16.0, *)
+struct SleepVibrationRestoreIntent: AppIntent {
+    static var title: LocalizedStringResource = "睡眠模式 恢复振动"
+    static var description = IntentDescription("把睡眠模式开始时记下的振动设置写回去")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        HapticRunner.log("intent 睡眠 恢复振动 开始")
+        let (ok, code) = SleepRunner.restore()
+        let text = "睡眠模式 恢复振动 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "振动设置已恢复（\(code)）" : "恢复失败：\(code)"))
+    }
+}
+
 // MARK: - 自检
 
 @available(iOS 16.0, *)
@@ -228,5 +281,13 @@ struct HapticShortcuts: AppShortcutsProvider {
                     phrases: ["用 \(.applicationName) 关闭响铃触感"],
                     shortTitle: "响铃模式 触感反馈 关",
                     systemImageName: "bell")
+        AppShortcut(intent: SleepVibrationMuteIntent(),
+                    phrases: ["用 \(.applicationName) 睡眠关振动"],
+                    shortTitle: "睡眠模式 关振动",
+                    systemImageName: "moon.zzz")
+        AppShortcut(intent: SleepVibrationRestoreIntent(),
+                    phrases: ["用 \(.applicationName) 睡眠恢复振动"],
+                    shortTitle: "睡眠模式 恢复振动",
+                    systemImageName: "moon.zzz.fill")
     }
 }
