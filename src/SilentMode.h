@@ -3,7 +3,7 @@
 /// 读当前「生效的」静音状态：1 静音 / 0 响铃 / -1 取不到
 int HMSilentGet(NSString **detail);
 
-/// 设置静音（v4.4：= 铃声类别音量 0 / 恢复原音量）。返回 0 成功；
+/// 设置静音（v4.5：优先真·静音 API，不行再退回铃声类别音量 0）。返回 0 成功；
 /// -1 类不存在 / -2 单例取不到 / -3 没有可用的 set 方法 / -4 写入失败 / -5 回读不一致
 int HMSilentSet(int silent, NSString **detail);
 

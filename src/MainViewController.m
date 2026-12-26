@@ -239,7 +239,7 @@ static const NSInteger kSilentSwitchTag = 100;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         [prefs appendLog:[NSString stringWithFormat:@"静音 探针 %@", HMSilentProbe()]];
-        [prefs appendLog:@"静音 开始写入（音量方案）"];
+        [prefs appendLog:@"静音 开始写入"];
         NSString *detail = nil;
         int r = HMSilentSet(want ? 1 : 0, &detail);
         int now = HMSilentGet(NULL);

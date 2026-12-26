@@ -1,27 +1,20 @@
 //
-//  SilentMode.m  (v4.4)
+//  SilentMode.m  (v4.5)
 //  静音 / 响铃。
 //
-//  真机铁证链：
-//   v4.2  日志 n=50 —— iOS 16.2 的 AVSystemController 方法表里根本没有
-//         getSilentMode / setSilentMode: / setSilentMode:error:（全 0）；
-//         对未知选择器调 -methodSignatureForSelector: 会硬崩 → 4.2 闪退。
-//   v4.3  加了方法表门禁，不崩了，但 attributeForKey:@"SilentMode" 读出来是 nil
-//         → setAttribute 那条路也没法用（4.3 日志：静音 探针 attr=nil catMuted=0 routeVol=1）。
+//  已知铁证（真机日志）：
+//   v4.2  n=50，getSilentMode / setSilentMode: / setSilentMode:error: 全 0；methodSignatureForSelector: 会硬崩。
+//   v4.3  加方法表门禁后不崩了，但 attributeForKey:@"SilentMode" = nil，setAttribute 没料。
+//   v4.4  改用铃声音量（Ringtone）类别 —— 一定能调（方法表里有），语义是"铃声调到 0"。
 //
-//  v4.4 的结论：16.2 上没有「静音标志」的可写 API。
-//  但方法表里有 **音量** 这一套，而且是真的：
-//         getVolume:forCategory:      (float* out, NSString* category)
-//         setVolumeTo:forCategory:    (float, NSString* category)
-//         changeVolumeBy:forCategory: (float, NSString* category)
-//  静音拨片在系统内部关掉的就是「铃声/提醒音量」，所以这里把「静音模式」实现为
-//  **铃声类别(Ringtone)音量 = 0**：来电、通知立刻不响，等效于拨片静音；
-//  关闭时恢复成静音前的音量（存在 NSUserDefaults 里）。
-//
-//  和真静音标志的差别（必须让用户知道）：
-//   1. 拨动物理拨片时，本开关不会跟着变（读的是音量，不是拨片位置）；
-//   2. 用户按音量键调大音量后，铃声音量就不再是 0，本开关会显示"响铃"。
-//  好处是：状态可读可回读、不闪退、能被快捷指令在后台调用。
+//  v4.5 从 iOS 17 的 MediaExperience/AVSystemController 头文件里查到，静音真身是这四个：
+//        - (bool)getSilentMode;
+//        - (bool)getSilentMode:(bool*)arg1 error:(id*)arg2;
+//        - (bool)setSilentMode:(bool)arg1 untilTime:(id)arg2 reason:(id)arg3 clientType:(unsigned int)arg4;
+//        （SpringBoard 的 SBRingerControl 也是这么调的）
+//  16.2 只验证过前两个的旧形式，**四参数那个从没试过** —— 本版先试它；
+//  存在就走真·静音（拨片语义、全局一致），不存在才退回 4.4 的铃声音量。
+//  另外用 ToneLibrary 的 TLSilentModeController 读系统真实状态（走 notify token，不发 XPC）。
 //
 
 #import "SilentMode.h"
@@ -34,10 +27,8 @@
 #import <ctype.h>
 
 static NSString *const kClsName = @"AVSystemController";
-/// 静音拨片在系统里控制的就是这个音量类别
 static NSString *const kRingerCategory = @"Ringtone";
 static NSString *const kSavedVolKey = @"HMSavedRingerVolume";
-/// 小于这个值就算"静音"
 static const float kSilentEps = 0.005f;
 
 #pragma mark - 找类 / 拿单例
@@ -52,9 +43,9 @@ static NSString *HMLoadClass(void) {
 
     const char *paths[] = {
         "/System/Library/PrivateFrameworks/Celestial.framework/Celestial",
+        "/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience",
         "/System/Library/PrivateFrameworks/AVFCore.framework/AVFCore",
         "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
-        "/System/Library/PrivateFrameworks/MediaToolbox.framework/MediaToolbox",
     };
     for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++) {
         void *h = dlopen(paths[i], RTLD_LAZY | RTLD_GLOBAL);
@@ -87,11 +78,15 @@ static id HMSilentSharedController(void) {
 
 /// 方法表门禁：只有真的实现了这个方法（且参数个数对得上）才返回 YES
 static BOOL HMHas(id obj, SEL sel, int explicitArgs) {
-    if (!obj) return NO;
+    if (!obj || !sel) return NO;
     Method m = class_getInstanceMethod(object_getClass(obj), sel);
     if (!m) return NO;
     if (explicitArgs >= 0 && method_getNumberOfArguments(m) != (unsigned)(2 + explicitArgs)) return NO;
     return YES;
+}
+
+static BOOL HMSelExists(id obj, NSString *name, int explicitArgs) {
+    return HMHas(obj, NSSelectorFromString(name), explicitArgs);
 }
 
 static void HMLog(NSString *fmt, ...) {
@@ -102,7 +97,97 @@ static void HMLog(NSString *fmt, ...) {
     [[HapticPrefs shared] appendLog:s];
 }
 
-#pragma mark - 铃声音量（唯一真实可用的入口）
+#pragma mark - 真·静音 API
+
+/// 返回 1/0 = 真·静音状态；-1 = 这个 API 不存在或读失败
+static int HMTrueSilentGet(NSString **src) {
+    id svc = HMSilentSharedController();
+    if (!svc) return -1;
+
+    if (HMHas(svc, @selector(getSilentMode), 0)) {
+        BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(svc, @selector(getSilentMode));
+        if (src) *src = @"getSilentMode";
+        return b ? 1 : 0;
+    }
+    if (HMSelExists(svc, @"getSilentMode:error:", 2)) {
+        BOOL v = 0;
+        int slot[8] = {0};
+        void *ep = slot;
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL *, void *))objc_msgSend)(svc,
+                    NSSelectorFromString(@"getSilentMode:error:"), &v, ep);
+        if (ok) { if (src) *src = @"getSilentMode:error:"; return v ? 1 : 0; }
+    }
+    if (HMSelExists(svc, @"getSilentMode:", 1)) {
+        BOOL v = 0;
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL *))objc_msgSend)(svc,
+                    NSSelectorFromString(@"getSilentMode:"), &v);
+        if (ok) { if (src) *src = @"getSilentMode:"; return v ? 1 : 0; }
+    }
+    return -1;
+}
+
+/// 返回 0 成功；-1 API 不存在；-4 调用返回 NO
+static int HMTrueSilentSet(int silent, NSString **used) {
+    id svc = HMSilentSharedController();
+    if (!svc) return -1;
+
+    SEL s4 = NSSelectorFromString(@"setSilentMode:untilTime:reason:clientType:");
+    if (HMHas(svc, s4, 4)) {
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL, id, id, unsigned int))objc_msgSend)(svc, s4,
+                    silent ? YES : NO, nil, @"HapticSwitcher", 1u);
+        if (used) *used = @"setSilentMode:untilTime:reason:clientType:";
+        return ok ? 0 : -4;
+    }
+    SEL s3 = NSSelectorFromString(@"setSilentMode:untilTime:");
+    if (HMHas(svc, s3, 2)) {
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL, id))objc_msgSend)(svc, s3, silent ? YES : NO, nil);
+        if (used) *used = @"setSilentMode:untilTime:";
+        return ok ? 0 : -4;
+    }
+    if (HMHas(svc, @selector(setSilentMode:error:), 2)) {
+        int slot[8] = {0};
+        void *ep = slot;
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL, void *))objc_msgSend)(svc,
+                    @selector(setSilentMode:error:), silent ? YES : NO, ep);
+        if (used) *used = @"setSilentMode:error:";
+        return ok ? 0 : -4;
+    }
+    if (HMHas(svc, @selector(setSilentMode:), 1)) {
+        BOOL ok = ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(svc,
+                    @selector(setSilentMode:), silent ? YES : NO);
+        if (used) *used = @"setSilentMode:";
+        return ok ? 0 : -4;
+    }
+    return -1;
+}
+
+#pragma mark - ToneLibrary 读（TLSilentModeController）
+
+/// 返回 1/0；-1 不可用。raw 回传原始值
+static int HMToneSilentGet(long long *raw) {
+    static Class tls = Nil;
+    static BOOL tried = NO;
+    if (!tried) {
+        tried = YES;
+        dlopen("/System/Library/PrivateFrameworks/ToneLibrary.framework/ToneLibrary", RTLD_LAZY);
+        tls = NSClassFromString(@"TLSilentModeController");
+    }
+    if (!tls) return -1;
+    if (!class_getClassMethod(tls, @selector(sharedSilentModeController))) return -1;
+
+    id inst = nil;
+    @try {
+        inst = ((id (*)(id, SEL))objc_msgSend)((id)tls, @selector(sharedSilentModeController));
+    } @catch (NSException *e) { inst = nil; }
+    if (!inst) return -1;
+    if (![inst respondsToSelector:@selector(silentModeStatus)]) return -1;
+
+    long long st = ((long long (*)(id, SEL))objc_msgSend)(inst, @selector(silentModeStatus));
+    if (raw) *raw = st;
+    return (st == 0) ? 0 : 1;
+}
+
+#pragma mark - 铃声音量（兜底方案）
 
 static BOOL HMReadRingerVolume(float *out) {
     id svc = HMSilentSharedController();
@@ -114,11 +199,10 @@ static BOOL HMReadRingerVolume(float *out) {
         BOOL ok = ((BOOL (*)(id, SEL, float *, id))objc_msgSend)(svc, sel, &v, kRingerCategory);
         if (ok) { if (out) *out = v; return YES; }
     }
-
     SEL sel2 = @selector(getVolume:forCategory:mode:);
     if (HMHas(svc, sel2, 3)) {
         float v = -1.0f;
-        NSString *mode = nil;
+        id mode = nil;
         BOOL ok = ((BOOL (*)(id, SEL, float *, id, id *))objc_msgSend)(svc, sel2, &v, kRingerCategory, &mode);
         if (ok) { if (out) *out = v; return YES; }
     }
@@ -134,7 +218,6 @@ static BOOL HMWriteRingerVolume(float v, NSString **used) {
         if (used) *used = @"setVolumeTo:forCategory:";
         return ((BOOL (*)(id, SEL, float, id))objc_msgSend)(svc, sel, v, kRingerCategory);
     }
-
     SEL sel2 = @selector(setVolumeTo:forCategory:mode:);
     if (HMHas(svc, sel2, 3)) {
         if (used) *used = @"setVolumeTo:forCategory:mode:";
@@ -143,7 +226,6 @@ static BOOL HMWriteRingerVolume(float v, NSString **used) {
     return NO;
 }
 
-/// 有些版本会把音量钳到最小一格，钳住了就用 changeVolumeBy: 再减一次
 static BOOL HMForceZero(NSString **used) {
     id svc = HMSilentSharedController();
     if (!svc) return NO;
@@ -158,19 +240,36 @@ static BOOL HMForceZero(NSString **used) {
 int HMSilentGet(NSString **detail) {
     @autoreleasepool {
         if (detail) *detail = @"";
-        id svc = HMSilentSharedController();
-        if (!svc) {
+        if (!HMSilentSharedController()) {
             if (detail) *detail = [NSString stringWithFormat:@"FAIL-no-class(%@)", HMLoadClass() ?: @"nil"];
             return -1;
         }
-        float v = -1.0f;
-        if (!HMReadRingerVolume(&v)) {
-            if (detail) *detail = @"FAIL-读不到铃声音量";
-            return -1;
+
+        // 1) 真·静音 API
+        NSString *src = nil;
+        int t = HMTrueSilentGet(&src);
+        if (t >= 0) {
+            if (detail) *detail = src ?: @"true";
+            return t;
         }
-        int st = (v <= kSilentEps) ? 1 : 0;
-        if (detail) *detail = [NSString stringWithFormat:@"铃声=%.3f", v];
-        return st;
+
+        // 2) ToneLibrary（notify token，读的是系统真实静音状态）
+        long long raw = -999;
+        int tone = HMToneSilentGet(&raw);
+        if (tone >= 0) {
+            if (detail) *detail = [NSString stringWithFormat:@"ToneLib(%lld)", raw];
+            return tone;
+        }
+
+        // 3) 兜底：铃声量 0 就算静音
+        float v = -1.0f;
+        if (HMReadRingerVolume(&v)) {
+            if (detail) *detail = [NSString stringWithFormat:@"音量(%.3f)", v];
+            return (v <= kSilentEps) ? 1 : 0;
+        }
+
+        if (detail) *detail = @"FAIL-三条路都读不到";
+        return -1;
     }
 }
 
@@ -179,21 +278,37 @@ int HMSilentGet(NSString **detail) {
 int HMSilentSet(int silent, NSString **detail) {
     @autoreleasepool {
         if (detail) *detail = @"";
-
-        id svc = HMSilentSharedController();
-        if (!svc) {
+        if (!HMSilentSharedController()) {
             if (detail) *detail = @"FAIL-no-class";
             return -2;
         }
 
-        NSUserDefaults *def = [NSUserDefaults standardUserDefaults];
+        BOOL want = (silent != 0);
 
+        // ① 真·静音 API 优先
+        NSString *used = nil;
+        int r = HMTrueSilentSet(silent, &used);
+        HMLog(@"静音 真API %@ 返回=%d", used ?: @"(不存在)", r);
+        if (r == 0) {
+            usleep(200000);
+            NSString *src = nil;
+            int now = HMTrueSilentGet(&src);
+            HMLog(@"静音 真API 回读=%@ -> %d", src ?: @"?", now);
+            if (now == silent) {
+                if (detail) *detail = [NSString stringWithFormat:@"%@ 回读%d", used, now];
+                return 0;
+            }
+            // 读不回来也不算失败，继续往下试音量
+        }
+
+        // ② 兜底：铃声音量
+        NSUserDefaults *def = [NSUserDefaults standardUserDefaults];
         float before = -1.0f;
         BOOL canRead = HMReadRingerVolume(&before);
-        HMLog(@"静音 步骤1 读到铃声=%.3f canRead=%d", before, canRead ? 1 : 0);
+        HMLog(@"静音 音量方案 读到铃声=%.3f canRead=%d", before, canRead ? 1 : 0);
 
         float target = 0.0f;
-        if (silent) {
+        if (want) {
             if (canRead && before > 0.02f) {
                 [def setFloat:before forKey:kSavedVolKey];
                 [def synchronize];
@@ -205,34 +320,32 @@ int HMSilentSet(int silent, NSString **detail) {
             target = saved;
         }
 
-        NSString *used = nil;
-        BOOL ok = HMWriteRingerVolume(target, &used);
-        HMLog(@"静音 步骤2 %@ → %.3f 返回=%d", used ?: @"(无方法)", target, ok ? 1 : 0);
+        NSString *vused = nil;
+        BOOL ok = HMWriteRingerVolume(target, &vused);
+        HMLog(@"静音 音量 %@ → %.3f 返回=%d", vused ?: @"(无方法)", target, ok ? 1 : 0);
         if (!ok) {
-            if (detail) *detail = [NSString stringWithFormat:@"写入失败(%@)", used ?: @"无方法"];
+            if (detail) *detail = [NSString stringWithFormat:@"真API=%d，音量也写不动", r];
             return -4;
         }
 
         usleep(250000);
         float after = -1.0f;
         HMReadRingerVolume(&after);
-        HMLog(@"静音 步骤3 回读铃声=%.3f", after);
-
-        // 被钳到最小一格时再压一次
-        if (silent && after > kSilentEps) {
+        if (want && after > kSilentEps) {
             if (HMForceZero(NULL)) {
                 usleep(250000);
                 HMReadRingerVolume(&after);
-                HMLog(@"静音 步骤4 强制归零后铃声=%.3f", after);
+                HMLog(@"静音 强制归零后铃声=%.3f", after);
             }
         }
+        HMLog(@"静音 音量回读=%.3f", after);
 
         BOOL nowSilent = (after <= 0.02f);
         if (detail) {
             *detail = [NSString stringWithFormat:@"%@ → 铃声%.3f（原%.3f）",
-                       used ?: @"?", after, before];
+                       vused ?: @"?", after, before];
         }
-        return (nowSilent == (silent != 0)) ? 0 : -5;
+        return (nowSilent == want) ? 0 : -5;
     }
 }
 
@@ -244,14 +357,28 @@ NSString *HMSilentProbe(void) {
         id svc = HMSilentSharedController();
         if (!svc) { [s appendString:@"no-inst"]; return s; }
 
+        NSArray *cands = @[@"getSilentMode", @"getSilentMode:", @"getSilentMode:error:",
+                           @"setSilentMode:", @"setSilentMode:error:",
+                           @"setSilentMode:untilTime:", @"setSilentMode:untilTime:reason:",
+                           @"setSilentMode:untilTime:reason:clientType:"];
+        NSMutableString *flags = [NSMutableString string];
+        for (NSString *nm in cands) {
+            BOOL has = (class_getInstanceMethod(object_getClass(svc), NSSelectorFromString(nm)) != NULL);
+            [flags appendFormat:@"%@=%d ", nm, has ? 1 : 0];
+        }
+        [s appendFormat:@"真API[%@] ", flags];
+
+        NSString *src = nil;
+        int t = HMTrueSilentGet(&src);
+        [s appendFormat:@"trueGet=%d(%@) ", t, src ?: @"-"];
+
+        long long raw = -999;
+        int tone = HMToneSilentGet(&raw);
+        [s appendFormat:@"tone=%d(raw=%lld) ", tone, raw];
+
         float v = -1.0f;
         BOOL ok = HMReadRingerVolume(&v);
         [s appendFormat:@"ringer=%.3f(ok=%d) ", v, ok ? 1 : 0];
-
-        SEL seth = @selector(setVolumeTo:forCategory:);
-        [s appendFormat:@"setVol=%d ", HMHas(svc, seth, 2) ? 1 : 0];
-        SEL chg = @selector(changeVolumeBy:forCategory:);
-        [s appendFormat:@"chgVol=%d ", HMHas(svc, chg, 2) ? 1 : 0];
 
         if (HMHas(svc, @selector(currentRouteHasVolumeControl), 0)) {
             BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(svc, @selector(currentRouteHasVolumeControl));
@@ -261,32 +388,34 @@ NSString *HMSilentProbe(void) {
     }
 }
 
-#pragma mark - 体检（不发 XPC）
+#pragma mark - 方法表全量（一次性把 50 个名字全打出来）
 
 NSString *HMSilentQuickReport(void) {
     @autoreleasepool {
         NSMutableString *s = [NSMutableString string];
         Class c = NSClassFromString(kClsName);
-        [s appendFormat:@"cls=%@ ", c ? @"1" : @"0"];
+        [s appendFormat:@"cls=%@ fw=%@ ", c ? @"1" : @"0", HMLoadClass() ?: @"nil"];
         if (!c) return s;
 
-        NSArray *sels = @[@"getVolume:forCategory:", @"setVolumeTo:forCategory:",
-                          @"changeVolumeBy:forCategory:", @"attributeForKey:",
-                          @"getSilentMode", @"setSilentMode:", @"setSilentMode:error:"];
-        for (NSString *nm in sels) {
-            BOOL has = (class_getInstanceMethod(c, NSSelectorFromString(nm)) != NULL);
-            [s appendFormat:@"%@=%d ", nm, has ? 1 : 0];
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(c, &n);
+        [s appendFormat:@"n=%u |", n];
+        if (ms) {
+            for (unsigned int i = 0; i < n; i++) {
+                [s appendFormat:@"%s ", sel_getName(method_getName(ms[i]))];
+            }
+            free(ms);
         }
         return s;
     }
 }
 
-#pragma mark - 诊断（含一次读）
+#pragma mark - 诊断
 
 NSString *HMSilentDiagnostics(void) {
     @autoreleasepool {
-        NSMutableString *s = [NSMutableString stringWithString:HMSilentQuickReport()];
-        [s appendFormat:@"|uid=%d ", (int)getuid()];
+        NSMutableString *s = [NSMutableString string];
+        [s appendFormat:@"uid=%d ", (int)getuid()];
         [s appendFormat:@"|probe %@ ", HMSilentProbe()];
         NSString *d = nil;
         int v = HMSilentGet(&d);
