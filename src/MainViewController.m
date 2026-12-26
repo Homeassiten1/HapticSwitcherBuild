@@ -54,6 +54,14 @@ static const NSInteger kSilentSwitchTag = 100;
     NSString *d = nil;
     self.silentState = HMSilentGet(&d);
     self.silentDetail = d;
+
+    static BOOL loggedDiag = NO;
+    HapticPrefs *p = [HapticPrefs shared];
+    [p appendLog:[NSString stringWithFormat:@"silent 刷新=%d (%@)", self.silentState, d ?: @"-"]];
+    if (self.silentState < 0 && !loggedDiag) {
+        loggedDiag = YES;
+        [p appendLog:[NSString stringWithFormat:@"silent diag %@", HMSilentDiagnostics()]];
+    }
 }
 
 - (void)refreshAll {

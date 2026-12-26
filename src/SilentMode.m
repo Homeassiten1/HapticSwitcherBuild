@@ -1,10 +1,12 @@
 //
 //  SilentMode.m
 //  静音 / 响铃 的读写。状态持有者是 mediaserverd，客户端入口是私有类 AVSystemController。
-//  注意：这跟三个触感键不是一条路——触感是 SpringBoard 读偏好域，这里是真 API 打真守护进程。
 //
-//  为什么不用 NSInvocation：类方法签名要单独取，且 ARC 下把强引用变量地址交给 void* 会报错。
-//  这里统一用 objc_msgSend + 运行时类型自省，调用前先核对参数个数与类型编码。
+//  v4.1 改动（v4.0 真机报 FAIL-no-setter）：
+//  不再用 respondsToSelector 之类的方法表判定，改成 **拿方法签名再 NSInvocation**。
+//  原因：AVSystemController 是 XPC 客户端，很多方法不在方法表里、靠 -forwardInvocation:
+//  转发，respondsToSelector: 会返回 NO，但真调用是通的。
+//  诊断里把「在方法表里 / responds / 有签名」三个维度都打出来，一眼能看出是哪种情况。
 //
 
 #import "SilentMode.h"
@@ -13,10 +15,11 @@
 #import <dlfcn.h>
 #import <unistd.h>
 #import <string.h>
+#import <ctype.h>
 
 static NSString *const kClsName = @"AVSystemController";
 
-#pragma mark - 找类
+#pragma mark - 找类 / 拿单例
 
 static NSString *HMLoadClass(void) {
     static NSString *loaded = nil;
@@ -42,16 +45,6 @@ static NSString *HMLoadClass(void) {
     return nil;
 }
 
-/// 取实例方法并核对显式参数个数，对不上返回 NULL（防止拿错签名调用导致崩溃）
-static Method HMInstanceMethod(id obj, SEL sel, int explicitArgs) {
-    if (!obj) return NULL;
-    if (![obj respondsToSelector:sel]) return NULL;
-    Method m = class_getInstanceMethod(object_getClass(obj), sel);
-    if (!m) return NULL;
-    if (method_getNumberOfArguments(m) != (unsigned)(2 + explicitArgs)) return NULL;
-    return m;
-}
-
 static id HMSilentSharedController(void) {
     static id inst = nil;
     static BOOL tried = NO;
@@ -62,138 +55,149 @@ static id HMSilentSharedController(void) {
     Class c = NSClassFromString(kClsName);
     if (!c) return nil;
 
-    SEL s = @selector(sharedAVSystemController);
-    if (!class_getClassMethod(c, s)) return nil;
-
     @try {
-        inst = ((id (*)(id, SEL))objc_msgSend)((id)c, s);
+        inst = ((id (*)(id, SEL))objc_msgSend)((id)c, @selector(sharedAVSystemController));
     } @catch (NSException *e) {
         inst = nil;
     }
     return inst;
 }
 
+/// 取方法签名：方法表里有就直接给；没有也问一次（转发型对象同样能给出签名）
+static NSMethodSignature *HMSignature(id obj, SEL sel) {
+    if (!obj) return nil;
+    @try {
+        NSMethodSignature *sig = [obj methodSignatureForSelector:sel];
+        return sig;
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
 #pragma mark - 读
+
+static int HMInvokeGet(id obj, SEL sel, NSString **why) {
+    NSMethodSignature *sig = HMSignature(obj, sel);
+    if (!sig) {
+        if (why) *why = @"nosig";
+        return -1;
+    }
+    NSUInteger n = sig.numberOfArguments;
+    if (n < 2) {
+        if (why) *why = @"badargs";
+        return -1;
+    }
+
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    [inv setTarget:obj];
+    [inv setSelector:sel];
+
+    unsigned char outByte = 0;
+    void *outPtr = &outByte;
+    if (n >= 3) {
+        [inv setArgument:&outPtr atIndex:2];
+    }
+
+    @try {
+        [inv invoke];
+    } @catch (NSException *e) {
+        if (why) *why = [NSString stringWithFormat:@"exc:%@", e.reason];
+        return -1;
+    }
+
+    if (n >= 3) {
+        if (why) *why = @"out";
+        return outByte ? 1 : 0;
+    }
+
+    const char *rt = sig.methodReturnType;
+    if (rt && rt[0] == '@') {
+        __unsafe_unretained id r = nil;
+        [inv getReturnValue:&r];
+        if ([r isKindOfClass:[NSNumber class]]) {
+            if (why) *why = @"num";
+            return [r boolValue] ? 1 : 0;
+        }
+        if (why) *why = @"nilret";
+        return -1;
+    }
+
+    unsigned char b = 0;
+    [inv getReturnValue:&b];
+    if (why) *why = @"bool";
+    return b ? 1 : 0;
+}
 
 int HMSilentGet(NSString **detail) {
     @autoreleasepool {
         if (detail) *detail = @"";
         id svc = HMSilentSharedController();
         if (!svc) {
-            if (detail) *detail = [NSString stringWithFormat:@"FAIL-no-class(load=%@)", HMLoadClass() ?: @"nil"];
+            if (detail) *detail = [NSString stringWithFormat:@"FAIL-no-class(%@)", HMLoadClass() ?: @"nil"];
             return -1;
         }
 
-        // 变体 1：- (BOOL)getSilentMode / - (BOOL)silentMode（直接返回）
-        for (NSString *name in @[@"getSilentMode", @"silentMode"]) {
-            SEL sel = NSSelectorFromString(name);
-            Method m = HMInstanceMethod(svc, sel, 0);
-            if (!m) continue;
+        NSString *kw = nil;
+        int v = HMInvokeGet(svc, @selector(getSilentMode), &kw);
+        if (v >= 0) { if (detail) *detail = [NSString stringWithFormat:@"getSilentMode/%@", kw ?: @"-"]; return v; }
 
-            char *rt = method_copyReturnType(m);
-            BOOL isObj = (rt && rt[0] == '@');
-            if (rt) free(rt);
+        v = HMInvokeGet(svc, @selector(silentMode), &kw);
+        if (v >= 0) { if (detail) *detail = [NSString stringWithFormat:@"silentMode/%@", kw ?: @"-"]; return v; }
 
-            int val = -1;
-            @try {
-                if (isObj) {
-                    id r = ((id (*)(id, SEL))objc_msgSend)(svc, sel);
-                    if ([r isKindOfClass:[NSNumber class]]) val = [r boolValue] ? 1 : 0;
-                } else {
-                    val = ((BOOL (*)(id, SEL))objc_msgSend)(svc, sel) ? 1 : 0;
-                }
-            } @catch (NSException *e) {
-                if (detail) *detail = [NSString stringWithFormat:@"FAIL-exception %@", e.reason];
-                return -1;
-            }
-            if (val >= 0) {
-                if (detail) *detail = name;
-                return val;
-            }
-        }
+        v = HMInvokeGet(svc, @selector(getSilentMode:), &kw);
+        if (v >= 0) { if (detail) *detail = [NSString stringWithFormat:@"getSilentMode(:)/%@", kw ?: @"-"]; return v; }
 
-        // 变体 2：- (BOOL)getSilentMode:(char *)out
-        SEL sel2 = @selector(getSilentMode:);
-        Method m2 = HMInstanceMethod(svc, sel2, 1);
-        if (m2) {
-            char *at = method_copyArgumentType(m2, 2);
-            BOOL isPtr = (at && at[0] == '^');
-            if (at) free(at);
-            if (isPtr) {
-                unsigned char buf = 0;
-                void *p = &buf;
-                @try {
-                    ((BOOL (*)(id, SEL, void *))objc_msgSend)(svc, sel2, p);
-                } @catch (NSException *e) {
-                    if (detail) *detail = [NSString stringWithFormat:@"FAIL-exception %@", e.reason];
-                    return -1;
-                }
-                if (detail) *detail = @"getSilentMode:(out)";
-                return buf ? 1 : 0;
-            }
-        }
-
-        if (detail) *detail = @"FAIL-no-getter";
+        if (detail) *detail = [NSString stringWithFormat:@"FAIL-no-getter(%@)", kw ?: @"-"];
         return -1;
     }
 }
 
 #pragma mark - 写
 
-/// 调一次 set，按方法真实参数类型选调用方式；多余的 error: 出参传 NULL（Cocoa 约定允许）
-static BOOL HMCallSet(id svc, SEL sel, Method m, BOOL want) {
-    char *at = method_copyArgumentType(m, 2);
-    BOOL argIsObj = (at && at[0] == '@');
-    if (at) free(at);
-
-    char *rt = method_copyReturnType(m);
-    BOOL returnsVoid = (rt && rt[0] == 'v');
-    if (rt) free(rt);
-
-    if (argIsObj) {
-        id n = @(want);
-        if (returnsVoid) {
-            ((void (*)(id, SEL, id, void *))objc_msgSend)(svc, sel, n, NULL);
-            return YES;
-        }
-        return ((BOOL (*)(id, SEL, id, void *))objc_msgSend)(svc, sel, n, NULL) ? YES : NO;
+static int HMInvokeSet(id obj, SEL sel, BOOL want, NSString **why) {
+    NSMethodSignature *sig = HMSignature(obj, sel);
+    if (!sig) {
+        if (why) *why = @"nosig";
+        return -3;
     }
-    if (returnsVoid) {
-        ((void (*)(id, SEL, BOOL, void *))objc_msgSend)(svc, sel, want, NULL);
-        return YES;
-    }
-    return ((BOOL (*)(id, SEL, BOOL, void *))objc_msgSend)(svc, sel, want, NULL) ? YES : NO;
-}
-
-static int HMCallSetter(id svc, BOOL want, NSString **used) {
-    SEL selE = @selector(setSilentMode:error:);
-    Method mE = HMInstanceMethod(svc, selE, 2);
-    if (mE) {
-        @try {
-            BOOL ok = HMCallSet(svc, selE, mE, want);
-            if (used) *used = @"setSilentMode:error:";
-            return ok ? 0 : -4;
-        } @catch (NSException *e) {
-            if (used) *used = [NSString stringWithFormat:@"setSilentMode:error: 抛异常 %@", e.reason];
-            return -4;
-        }
+    NSUInteger n = sig.numberOfArguments;
+    if (n < 3) {
+        if (why) *why = @"badargs";
+        return -3;
     }
 
-    SEL sel1 = @selector(setSilentMode:);
-    Method m1 = HMInstanceMethod(svc, sel1, 1);
-    if (m1) {
-        @try {
-            BOOL ok = HMCallSet(svc, sel1, m1, want);
-            if (used) *used = @"setSilentMode:";
-            return ok ? 0 : -4;
-        } @catch (NSException *e) {
-            if (used) *used = [NSString stringWithFormat:@"setSilentMode: 抛异常 %@", e.reason];
-            return -4;
-        }
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    [inv setTarget:obj];
+    [inv setSelector:sel];
+
+    const char *at = [sig getArgumentTypeAtIndex:2];
+    if (at && at[0] == '@') {
+        __unsafe_unretained id num = @(want);
+        [inv setArgument:&num atIndex:2];
+    } else {
+        [inv setArgument:&want atIndex:2];
+    }
+    if (n >= 4) {
+        void *errSlot = NULL;   // error 出参给 NULL，Cocoa 约定允许
+        [inv setArgument:&errSlot atIndex:3];
     }
 
-    if (used) *used = @"FAIL-no-setter";
-    return -3;
+    @try {
+        [inv invoke];
+    } @catch (NSException *e) {
+        if (why) *why = [NSString stringWithFormat:@"exc:%@", e.reason];
+        return -4;
+    }
+
+    const char *rt = sig.methodReturnType;
+    if (!rt || rt[0] == 'v') {
+        if (why) *why = @"void";
+        return 0;
+    }
+    unsigned char b = 0;
+    [inv getReturnValue:&b];
+    if (why) *why = (b ? @"ret1" : @"ret0");
+    return b ? 0 : -4;
 }
 
 int HMSilentSet(int silent, NSString **detail) {
@@ -207,11 +211,24 @@ int HMSilentSet(int silent, NSString **detail) {
         }
 
         BOOL want = silent ? YES : NO;
+        NSString *kw = nil;
         NSString *used = nil;
-        int r = HMCallSetter(svc, want, &used);
+
+        int r = HMInvokeSet(svc, @selector(setSilentMode:error:), want, &kw);
+        if (r == -3) {
+            r = HMInvokeSet(svc, @selector(setSilentMode:), want, &kw);
+            if (r != -3) used = @"setSilentMode:";
+        } else {
+            used = @"setSilentMode:error:";
+        }
+
+        if (used == nil) {
+            if (detail) *detail = [NSString stringWithFormat:@"FAIL-no-setter(%@)", kw ?: @"-"];
+            return -3;
+        }
         if (r != 0) {
-            if (detail) *detail = used ?: @"FAIL-call";
-            return r;
+            if (detail) *detail = [NSString stringWithFormat:@"%@ %@", used, kw ?: @"-"];
+            return -4;
         }
 
         // mediaserverd 是异步的，等一拍再回读
@@ -219,17 +236,30 @@ int HMSilentSet(int silent, NSString **detail) {
         int now = HMSilentGet(NULL);
         if (now != silent) {
             usleep(120000);
-            HMCallSetter(svc, want, &used);
+            HMInvokeSet(svc, NSSelectorFromString(used), want, &kw);
             usleep(220000);
             now = HMSilentGet(NULL);
         }
 
-        if (detail) *detail = [NSString stringWithFormat:@"%@ read=%d", used ?: @"?", now];
+        if (detail) *detail = [NSString stringWithFormat:@"%@ %@ read=%d", used, kw ?: @"-", now];
         return (now == silent) ? 0 : -5;
     }
 }
 
 #pragma mark - 诊断
+
+static BOOL HMNameHit(const char *nm) {
+    if (!nm) return NO;
+    const char *keys[] = {"ilent", "ute", "inger", "ing", "apt", "ibrat", "udio", "olum"};
+    char low[256];
+    size_t i = 0;
+    for (; nm[i] && i < sizeof(low) - 1; i++) low[i] = (char)tolower(nm[i]);
+    low[i] = 0;
+    for (int k = 0; k < (int)(sizeof(keys) / sizeof(keys[0])); k++) {
+        if (strstr(low, keys[k])) return YES;
+    }
+    return NO;
+}
 
 NSString *HMSilentDiagnostics(void) {
     @autoreleasepool {
@@ -244,12 +274,30 @@ NSString *HMSilentDiagnostics(void) {
 
         unsigned int n = 0;
         Method *ms = class_copyMethodList(c, &n);
+        [s appendFormat:@"n=%u ", n];
+
+        // 候选选择器：方法表里有没有 / responds / 有没有签名（转发型对象特征是 tbl=0 rs=0 sig=1）
+        NSArray *sels = @[@"getSilentMode", @"silentMode", @"getSilentMode:",
+                          @"setSilentMode:", @"setSilentMode:error:"];
+        for (NSString *nm in sels) {
+            SEL sel = NSSelectorFromString(nm);
+            BOOL inTable = (class_getInstanceMethod(c, sel) != NULL);
+            BOOL rs = NO;
+            @try { rs = [svc respondsToSelector:sel]; } @catch (NSException *e) { rs = NO; }
+            NSMethodSignature *sig = HMSignature(svc, sel);
+            [s appendFormat:@"|%@ t=%d r=%d s=%d", nm, inTable, rs, sig ? 1 : 0];
+            [s appendString:@" "];
+        }
+
+        // 方法表里跟音量/振铃/静音相关的一股脑列出来
         if (ms) {
+            int shown = 0;
             for (unsigned int i = 0; i < n; i++) {
                 const char *nm = sel_getName(method_getName(ms[i]));
-                if (!nm || !strstr(nm, "ilent")) continue;
+                if (!HMNameHit(nm)) continue;
                 const char *enc = method_getTypeEncoding(ms[i]);
                 [s appendFormat:@"|%s %s ", nm, enc ?: "?"];
+                if (++shown > 40) break;
             }
             free(ms);
         }

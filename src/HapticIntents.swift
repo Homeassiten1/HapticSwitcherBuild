@@ -182,8 +182,8 @@ struct HapticSelfCheckIntent: AppIntent {
         _ = HapticBridgeState(&buf, 600)
         let haptic = String(cString: buf)
 
-        var sbuf = [CChar](repeating: 0, count: 900)
-        _ = HapticBridgeSilentReport(&sbuf, 900)
+        var sbuf = [CChar](repeating: 0, count: 1500)
+        _ = HapticBridgeSilentReport(&sbuf, 1500)
         let silentReport = String(cString: sbuf)
 
         let text = haptic + "\n静音 " + silentReport

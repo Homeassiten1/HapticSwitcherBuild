@@ -70,6 +70,9 @@ int HapticBridgeSilentGet(void) {
         int v = HMSilentGet(&d);
         HapticPrefs *p = [HapticPrefs shared];
         [p appendLog:[NSString stringWithFormat:@"silent get=%d (%@)", v, d ?: @"-"]];
+        if (v < 0) {
+            [p appendLog:[NSString stringWithFormat:@"silent diag %@", HMSilentDiagnostics()]];
+        }
         return v;
     }
 }
@@ -92,6 +95,9 @@ int HapticBridgeSilentSet(int silent, char *code, int codeLen) {
 
         [p appendLog:[NSString stringWithFormat:@"intent silent 结果 %@ (ret=%d read=%d %@)",
                       codeStr, r, now, d ?: @"-"]];
+        if (r != 0) {
+            [p appendLog:[NSString stringWithFormat:@"silent diag %@", HMSilentDiagnostics()]];
+        }
         if (code && codeLen > 0) snprintf(code, codeLen, "%s", codeStr.UTF8String ?: "FAIL-unknown");
         return (r == 0) ? 1 : 0;
     }
