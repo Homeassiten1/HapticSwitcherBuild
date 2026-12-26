@@ -246,6 +246,35 @@ int HMSilentSet(int silent, NSString **detail) {
     }
 }
 
+#pragma mark - 快速体检（不发 XPC）
+
+static BOOL HMNameHit(const char *nm);
+
+NSString *HMSilentQuickReport(void) {
+    @autoreleasepool {
+        NSMutableString *s = [NSMutableString string];
+        NSString *fw = HMLoadClass();
+        Class c = NSClassFromString(kClsName);
+        [s appendFormat:@"cls=%@ fw=%@ ", c ? @"1" : @"0", fw ?: @"nil"];
+        if (!c) return s;
+
+        unsigned int n = 0;
+        Method *ms = class_copyMethodList(c, &n);
+        [s appendFormat:@"n=%u ", n];
+        if (ms) {
+            int shown = 0;
+            for (unsigned int i = 0; i < n && shown < 40; i++) {
+                const char *nm = sel_getName(method_getName(ms[i]));
+                if (!HMNameHit(nm)) continue;
+                [s appendFormat:@"|%s ", nm];
+                shown++;
+            }
+            free(ms);
+        }
+        return s;
+    }
+}
+
 #pragma mark - 诊断
 
 static BOOL HMNameHit(const char *nm) {

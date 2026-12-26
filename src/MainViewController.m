@@ -9,8 +9,9 @@ static const NSInteger kSilentSwitchTag = 100;
 
 @interface MainViewController ()
 @property (nonatomic, copy) NSArray<NSString *> *ringTitles;
-@property (nonatomic, assign) int silentState;        // 1 静音 / 0 响铃 / -1 读不到
+@property (nonatomic, assign) int silentState;        // 1 静音 / 0 响铃 / -1 读不到 / -2 未检测
 @property (nonatomic, copy) NSString *silentDetail;   // 取不到时的原因
+@property (nonatomic, assign) BOOL silentBusy;        // 后台正在读写（主线程绝不等）
 @end
 
 @implementation MainViewController
@@ -29,7 +30,7 @@ static const NSInteger kSilentSwitchTag = 100;
     self.title = @"触感开关";
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 50;
-    self.silentState = -1;
+    self.silentState = -2;   // 启动不做任何静音探测，避免 XPC 卡住主线程
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(refreshAll)
@@ -47,25 +48,11 @@ static const NSInteger kSilentSwitchTag = 100;
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self refreshSilentState];
-}
-
-- (void)refreshSilentState {
-    NSString *d = nil;
-    self.silentState = HMSilentGet(&d);
-    self.silentDetail = d;
-
-    static BOOL loggedDiag = NO;
-    HapticPrefs *p = [HapticPrefs shared];
-    [p appendLog:[NSString stringWithFormat:@"silent 刷新=%d (%@)", self.silentState, d ?: @"-"]];
-    if (self.silentState < 0 && !loggedDiag) {
-        loggedDiag = YES;
-        [p appendLog:[NSString stringWithFormat:@"silent diag %@", HMSilentDiagnostics()]];
-    }
+    // 注意：这里绝对不能碰 AVSystemController。它是 XPC 转发型对象，
+    // methodSignatureForSelector: 可能同步等 mediaserverd，卡在启动路径上就是「开屏都看不到」。
 }
 
 - (void)refreshAll {
-    [self refreshSilentState];
     [self.tableView reloadData];
 }
 
@@ -127,10 +114,14 @@ static const NSInteger kSilentSwitchTag = 100;
         UITableViewCell *sc = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         sc.textLabel.text = @"静音模式";
         sc.textLabel.textColor = UIColor.labelColor;
-        if (self.silentState == 1) {
+        if (self.silentBusy) {
+            sc.detailTextLabel.text = @"正在读写（后台跑，界面不等）";
+        } else if (self.silentState == 1) {
             sc.detailTextLabel.text = @"当前：静音";
         } else if (self.silentState == 0) {
             sc.detailTextLabel.text = @"当前：响铃";
+        } else if (self.silentState == -2) {
+            sc.detailTextLabel.text = @"未检测（点开关才会去读）";
         } else {
             sc.detailTextLabel.text = [NSString stringWithFormat:@"读不到（%@）", self.silentDetail ?: @"-"];
         }
@@ -140,6 +131,7 @@ static const NSInteger kSilentSwitchTag = 100;
         UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
         sw.tag = kSilentSwitchTag;
         sw.on = (self.silentState == 1);
+        sw.enabled = !self.silentBusy;
         [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
         sc.accessoryView = sw;
         return sc;
@@ -187,21 +179,8 @@ static const NSInteger kSilentSwitchTag = 100;
     HapticPrefs *prefs = [HapticPrefs shared];
 
     if (sender.tag == kSilentSwitchTag) {
-        int want = sender.isOn ? 1 : 0;
-        NSString *detail = nil;
-        int r = HMSilentSet(want, &detail);
-        int now = HMSilentGet(NULL);
-        self.silentState = now;
-        self.silentDetail = detail;
-
-        [prefs appendLog:[NSString stringWithFormat:@"开关 静音 → %@ ret=%d read=%d (%@)",
-                          want ? @"静音" : @"响铃", r, now, detail ?: @"-"]];
-        sender.on = (now == 1);
-        [self.tableView reloadData];
-
-        if (r != 0) {
-            [self showAlert:@"静音设置失败" message:[NSString stringWithFormat:@"ret=%d\n%@", r, detail ?: @"-"]];
-        }
+        if (self.silentBusy) return;
+        [self beginSilentSet:sender.isOn];
         return;
     }
 
@@ -217,6 +196,47 @@ static const NSInteger kSilentSwitchTag = 100;
         [self showAlert:@"写入失败" message:res];
     }
     [self.tableView reloadData];
+}
+
+- (void)beginSilentSet:(BOOL)want {
+    self.silentBusy = YES;
+    [self.tableView reloadData];
+
+    HapticPrefs *prefs = [HapticPrefs shared];
+    [prefs appendLog:[NSString stringWithFormat:@"静音 请求 → %@（后台执行）", want ? @"静音" : @"响铃"]];
+    [prefs appendLog:[NSString stringWithFormat:@"静音 体检(无XPC) %@", HMSilentQuickReport()]];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *detail = nil;
+        int r = HMSilentSet(want ? 1 : 0, &detail);
+        int now = HMSilentGet(NULL);
+        if (r != 0) {
+            [prefs appendLog:[NSString stringWithFormat:@"静音 diag %@", HMSilentDiagnostics()]];
+        }
+        [prefs appendLog:[NSString stringWithFormat:@"静音 结果 ret=%d read=%d (%@)", r, now, detail ?: @"-"]];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MainViewController *me = weakSelf;
+            if (!me) return;
+            me.silentBusy = NO;
+            me.silentState = now;
+            me.silentDetail = detail;
+            [me.tableView reloadData];
+            if (r != 0) {
+                [me showAlert:@"静音设置失败" message:[NSString stringWithFormat:@"ret=%d\n%@", r, detail ?: @"-"]];
+            }
+        });
+    });
+
+    // 看门狗：3 秒还没回来，就先把界面放开，别让它看起来像卡死
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        MainViewController *me = weakSelf;
+        if (!me || !me.silentBusy) return;
+        me.silentBusy = NO;
+        me.silentDetail = @"超时：后台仍在等 mediaserverd";
+        [me.tableView reloadData];
+    });
 }
 
 - (void)copySanitizedLog {

@@ -11,3 +11,5 @@ int HMSilentSet(int silent, NSString **detail);
 
 /// 诊断串：类是否存在、实例是否拿到、所有含 "ilent" 的方法及类型编码、当前值
 NSString *HMSilentDiagnostics(void);
+/// 只查类与方法表，绝不触发 XPC（安全，可在任何线程调）
+NSString *HMSilentQuickReport(void);
