@@ -59,7 +59,7 @@ static const NSInteger kSilentSwitchTag = 100;
 #pragma mark - Table 结构
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -68,6 +68,7 @@ static const NSInteger kSilentSwitchTag = 100;
         case 1: return 1;   // 静音模式
         case 2: return 2;   // 学习按键 / 快捷指令
         case 3: return 1;   // 关于
+        case 4: return 1;   // 调试：复制日志（后期移除）
         default: return 0;
     }
 }
@@ -77,6 +78,7 @@ static const NSInteger kSilentSwitchTag = 100;
         case 0: return @"触感反馈";
         case 1: return @"静音 / 响铃";
         case 3: return @"关于";
+        case 4: return @"调试";
         default: return nil;
     }
 }
@@ -152,6 +154,15 @@ static const NSInteger kSilentSwitchTag = 100;
         return sc;
     }
 
+    if (indexPath.section == 4) {
+        UITableViewCell *dc = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        dc.textLabel.text = @"复制日志";
+        dc.textLabel.textColor = UIColor.systemRedColor;
+        dc.detailTextLabel.text = @"已脱敏 · 复制后清空";
+        dc.accessoryType = UITableViewCellAccessoryNone;
+        return dc;
+    }
+
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     if (indexPath.section == 3) {
         cell.textLabel.text = @"版本";
@@ -171,6 +182,11 @@ static const NSInteger kSilentSwitchTag = 100;
         UIViewController *vc = (indexPath.row == 0) ? (UIViewController *)[[ProbeViewController alloc] init]
                                                     : (UIViewController *)[[ShortcutsViewController alloc] init];
         [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+
+    if (indexPath.section == 4) {
+        [self copySanitizedLog];
         return;
     }
 }
@@ -208,6 +224,7 @@ static const NSInteger kSilentSwitchTag = 100;
 
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [prefs appendLog:[NSString stringWithFormat:@"静音 探针 %@", HMSilentProbe()]];
         NSString *detail = nil;
         int r = HMSilentSet(want ? 1 : 0, &detail);
         int now = HMSilentGet(NULL);
