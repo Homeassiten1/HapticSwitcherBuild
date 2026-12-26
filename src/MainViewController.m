@@ -46,7 +46,7 @@
 #pragma mark - Table 结构
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 4;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -54,8 +54,7 @@
         case 0: return 2;   // 响铃 / 静音
         case 1: return 1;   // 系统触感
         case 2: return 2;   // 学习按键 / 快捷指令
-        case 3: return 2;   // 日志
-        case 4: return 1;   // 关于（只有版本）
+        case 3: return 1;   // 关于（只有版本）
         default: return 0;
     }
 }
@@ -63,8 +62,7 @@
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"响铃 / 静音模式切换";
-        case 3: return @"日志";
-        case 4: return @"关于";
+        case 3: return @"关于";
         default: return nil;
     }
 }
@@ -113,20 +111,6 @@
     }
 
     if (indexPath.section == 3) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"复制日志（已脱敏）";
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"%ld 行 · 复制后自动清空", (long)[prefs logLineCount]];
-            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        } else {
-            cell.textLabel.text = @"日志（复制给我）";
-            cell.textLabel.textColor = UIColor.systemGreenColor;
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
-        return cell;
-    }
-
-    if (indexPath.section == 4) {
         cell.textLabel.text = @"版本";
         NSString *v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
         cell.detailTextLabel.text = v;
@@ -149,31 +133,21 @@
         return;
     }
 
-    if (indexPath.section == 3 && indexPath.row == 0) {
-        [self copySanitizedLog];
-        return;
-    }
-
-    if (indexPath.section == 3 && indexPath.row == 1) {
-        LogViewController *vc = [[LogViewController alloc] init];
-        [self.navigationController pushViewController:vc animated:YES];
-        return;
-    }
 
 }
 
 - (void)onSwitchChanged:(UISwitch *)sender {
     HapticToggle toggle = (HapticToggle)sender.tag;
     BOOL want = sender.isOn;
-    NSString *err = nil;
     HapticPrefs *prefs = [HapticPrefs shared];
-    BOOL ok = [prefs writeBool:want forToggle:toggle error:&err];
+    NSString *res = [prefs writeBoolDetailed:want forToggle:toggle];
+    BOOL ok = [res hasPrefix:@"OK"];
     NSDictionary *m = [prefs fixedMappingForToggle:toggle];
     [prefs appendLog:[NSString stringWithFormat:@"开关 %@(%@) → %@ 结果=%@",
-                      @[@"响铃", @"静音", @"系统"][toggle], m[@"key"], want ? @"开" : @"关", ok ? @"OK" : @"FAIL"]];
+                      @[@"响铃", @"静音", @"系统"][toggle], m[@"key"], want ? @"开" : @"关", res]];
     if (!ok) {
         sender.on = !want;
-        [self showAlert:@"写入失败" message:err ?: @"未知错误"];
+        [self showAlert:@"写入失败" message:res];
     }
     [self.tableView reloadData];
 }

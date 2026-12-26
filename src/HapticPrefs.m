@@ -1,5 +1,6 @@
 #import "HapticPrefs.h"
 #import <unistd.h>
+#import <spawn.h>
 #import <UIKit/UIKit.h>
 
 NSString *const kHapticDidChangeNotification = @"kHapticDidChangeNotification";
@@ -471,6 +472,18 @@ static BOOL IsScalar(id v) {
     return s;
 }
 
+- (BOOL)reloadCFPrefsD {
+    const char *paths[] = {"/usr/bin/killall", "/bin/killall", "/usr/local/bin/killall"};
+    for (int i = 0; i < 3; i++) {
+        if (access(paths[i], X_OK) != 0) continue;
+        pid_t pid = 0;
+        char *argv[] = {(char *)paths[i], (char *)"-9", (char *)"cfprefsd", NULL};
+        int r = posix_spawn(&pid, paths[i], NULL, NULL, argv, NULL);
+        if (r == 0) return YES;
+    }
+    return NO;
+}
+
 // v2.7：给快捷指令用的「带诊断码」写入。后台拉起时进程随时可能被挂起，
 // 所以每一步都同步落盘 + 回读校验，返回明确状态码，屏幕上就能看到结果。
 - (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle {
@@ -524,6 +537,11 @@ static BOOL IsScalar(id v) {
         fileOK = rv && (([rv isKindOfClass:[NSNumber class]] ? [rv boolValue] : [rv isEqual:@YES]) == value);
         [self appendLog:[NSString stringWithFormat:@"intent 磁盘补写 %@.%@=%d wrote=%d file=%d", domain, key, value, wrote, fileOK]];
         if (wrote) {
+            // plist 已经是新值了，但 cfprefsd 缓存里可能还是旧的（后台进程的写入经常只落在它自己的影子层）。
+            // 重启 cfprefsd 让所有客户端（SpringBoard / 设置）重新从磁盘读一次。
+            BOOL reloaded = [self reloadCFPrefsD];
+            [self appendLog:[NSString stringWithFormat:@"intent cfprefsd 重载=%d", reloaded]];
+            usleep(250000);
             CFPreferencesSetAppValue(k, b, app);
             CFPreferencesAppSynchronize(app);
         }

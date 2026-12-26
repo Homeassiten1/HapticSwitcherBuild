@@ -45,7 +45,8 @@ extern NSString *const kHapticDidChangeNotification;
 - (BOOL)readBoolForToggle:(HapticToggle)toggle;
 - (BOOL)writeBool:(BOOL)value forToggle:(HapticToggle)toggle error:(NSString **)error;
 - (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle;   // 返回诊断码：OK-cf / OK-file / FAIL-perm / FAIL-file / FAIL-readback
-- (NSString *)stateReport;   // 三键的 cfprefsd / 磁盘 / byHost 三种来源实况，给「触感自检」用
+- (NSString *)stateReport;
+- (BOOL)reloadCFPrefsD;   // 直接改完 plist 后让 cfprefsd 重读磁盘   // 三键的 cfprefsd / 磁盘 / byHost 三种来源实况，给「触感自检」用
 - (BOOL)writeSingleValue:(BOOL)value domain:(NSString *)domain key:(NSString *)key;
 
 // 扫描 / 学习
