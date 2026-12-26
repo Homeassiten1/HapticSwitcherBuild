@@ -34,8 +34,8 @@
 #import <string.h>
 
 static NSString *const kClsName = @"AVSystemController";
-static NSString *const kNotifySilent = "com.apple.mediaexperience.silentmode";
-static NSString *const kNotifyRingerState = "com.apple.springboard.ringerstate";
+static const char *const kNotifySilent = "com.apple.mediaexperience.silentmode";
+static const char *const kNotifyRingerState = "com.apple.springboard.ringerstate";
 
 #pragma mark - 通用
 
