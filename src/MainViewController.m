@@ -48,8 +48,22 @@ static const NSInteger kSilentSwitchTag = 100;
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // 注意：这里绝对不能碰 AVSystemController。它是 XPC 转发型对象，
-    // methodSignatureForSelector: 可能同步等 mediaserverd，卡在启动路径上就是「开屏都看不到」。
+    // 注意：主线程绝对不能碰 AVSystemController（XPC 转发型对象，等 mediaserverd 会卡成「开屏都看不到」）。
+    // v4.4：只在后台线程读一次铃声音量，读到再回主线程刷界面；读失败就保持"未检测"。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        MainViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *d = nil;
+        int v = HMSilentGet(&d);
+        if (v < 0) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MainViewController *me = weakSelf;
+            if (!me || me.silentBusy) return;
+            me.silentState = v;
+            [me.tableView reloadData];
+        });
+    });
 }
 
 - (void)refreshAll {
@@ -225,6 +239,7 @@ static const NSInteger kSilentSwitchTag = 100;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         [prefs appendLog:[NSString stringWithFormat:@"静音 探针 %@", HMSilentProbe()]];
+        [prefs appendLog:@"静音 开始写入（音量方案）"];
         NSString *detail = nil;
         int r = HMSilentSet(want ? 1 : 0, &detail);
         int now = HMSilentGet(NULL);
