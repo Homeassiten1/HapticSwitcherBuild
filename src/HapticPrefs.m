@@ -445,6 +445,32 @@ static BOOL IsScalar(id v) {
     return ok;
 }
 
+- (NSString *)stateReport {
+    NSMutableArray *parts = [NSMutableArray array];
+    NSArray *names = @[@"响铃", @"静音", @"系统"];
+    for (NSInteger i = 0; i < HapticToggleCount; i++) {
+        NSDictionary *m = [self learnedMappingForToggle:(HapticToggle)i];
+        NSString *domain = m[@"domain"], *key = m[@"key"];
+        id cf = ReadDomainValue(domain, key);
+        NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:
+                              [kPrefsDir stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]]];
+        id fv = disk[key];
+        CFPropertyListRef hv = CFPreferencesCopyValue((__bridge CFStringRef)key,
+                                                      (__bridge CFStringRef)domain,
+                                                      kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
+        NSString *hs = hv ? ([((__bridge NSNumber *)hv) boolValue] ? @"1" : @"0") : @"-";
+        if (hv) CFRelease(hv);
+        [parts addObject:[NSString stringWithFormat:@"%@ cf=%@ file=%@ host=%@",
+                          names[i],
+                          [cf isKindOfClass:[NSNumber class]] ? ([cf boolValue] ? @"1" : @"0") : @"-",
+                          [fv isKindOfClass:[NSNumber class]] ? ([fv boolValue] ? @"1" : @"0") : @"-",
+                          hs]];
+    }
+    NSString *s = [NSString stringWithFormat:@"%@ | uid=%d", [parts componentsJoinedByString:@" / "], (int)getuid()];
+    [self appendLog:[NSString stringWithFormat:@"自检 %@", s]];
+    return s;
+}
+
 // v2.7：给快捷指令用的「带诊断码」写入。后台拉起时进程随时可能被挂起，
 // 所以每一步都同步落盘 + 回读校验，返回明确状态码，屏幕上就能看到结果。
 - (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle {
@@ -475,6 +501,9 @@ static BOOL IsScalar(id v) {
     // 第一步：cfprefsd（Settings / SpringBoard 读的就是这份缓存）
     CFPreferencesSetAppValue(k, b, app);
     BOOL synced = CFPreferencesAppSynchronize(app);
+    // 有些设置面板读的是 byHost 那一层，顺手一起写，避免「写进了 anyHost 但界面读 byHost」
+    CFPreferencesSetValue(k, b, app, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost);
+    BOOL syncedHost = CFPreferencesAppSynchronize(app);
     usleep(200000);
     id v = ReadDomainValue(domain, key);
     BOOL cfOK = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
@@ -500,8 +529,8 @@ static BOOL IsScalar(id v) {
         }
     }
 
-    [self appendLog:[NSString stringWithFormat:@"intent cf=%@ sync=%d file=%d perm=%d",
-                      cfOK ? @"OK" : @"NO", synced, fileOK, perm]];
+    [self appendLog:[NSString stringWithFormat:@"intent cf=%@ sync=%d host=%d file=%d perm=%d",
+                      cfOK ? @"OK" : @"NO", synced, syncedHost, fileOK, perm]];
 
     [self postChangeNotifications];
     usleep(250000);

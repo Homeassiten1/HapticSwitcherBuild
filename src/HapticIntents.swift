@@ -168,6 +168,24 @@ struct AllHapticOffIntent: AppIntent {
     }
 }
 
+// MARK: - 自检
+
+@available(iOS 16.0, *)
+struct HapticSelfCheckIntent: AppIntent {
+    static var title: LocalizedStringResource = "触感自检"
+    static var description = IntentDescription("读三个触感开关在 cfprefsd / 磁盘 / byHost 三种来源里的真实值")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        var buf = [CChar](repeating: 0, count: 600)
+        _ = HapticBridgeState(&buf, 600)
+        let text = String(cString: buf)
+        return .result(value: text, dialog: IntentDialog(stringLiteral: text))
+    }
+}
+
 // MARK: - 让「快捷指令」直接列出来
 
 @available(iOS 16.0, *)

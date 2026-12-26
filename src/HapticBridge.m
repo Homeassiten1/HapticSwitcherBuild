@@ -52,3 +52,11 @@ void HapticBridgeLog(const char *msg) {
         [[HapticPrefs shared] appendLog:s];
     }
 }
+
+int HapticBridgeState(char *buf, int buflen) {
+    @autoreleasepool {
+        NSString *r = [[HapticPrefs shared] stateReport];
+        if (buf && buflen > 0) snprintf(buf, buflen, "%s", r.UTF8String ?: "-");
+        return 1;
+    }
+}
