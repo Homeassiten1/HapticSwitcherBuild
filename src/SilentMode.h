@@ -1,17 +1,20 @@
 #import <Foundation/Foundation.h>
 
-/// 读当前「生效的」静音状态：1 静音 / 0 响铃 / -1 取不到
+/// 读当前静音状态：1 静音 / 0 响铃 / -1 取不到
 int HMSilentGet(NSString **detail);
 
-/// 设置静音（v4.5：优先真·静音 API，不行再退回铃声类别音量 0）。返回 0 成功；
-/// -1 类不存在 / -2 单例取不到 / -3 没有可用的 set 方法 / -4 写入失败 / -5 回读不一致
+/// 设置静音。返回 0 成功；-2 类不存在 / -3 没有任何可写入口 / -4 调用返回失败 / -5 回读不一致
 int HMSilentSet(int silent, NSString **detail);
 
-/// 诊断串：类/实例/方法表(含关键词一条条列)/当前值
+/// 音频探针：播一段 0.3 秒无声 system sound，静音时 completion 会立刻回调。
+/// 1 静音 / 0 响铃 / -1 探测失败（独立于任何私有 API 的客观判据）
+int HMSilentAudioProbe(void);
+
+/// 诊断串：状态 + 各候选入口
 NSString *HMSilentDiagnostics(void);
 
-/// 只查类与方法表，绝不触发 XPC（安全，任何线程可调）
+/// 只查类与方法表 + 各候选 API 存在性，不写任何东西（安全，任何线程可调）
 NSString *HMSilentQuickReport(void);
 
-/// 探针：铃声音量、setVolumeTo/changeVolumeBy 是否在方法表、currentRouteHasVolumeControl
+/// 探针：候选 API 存在性 + MXSessionManager + ToneLibrary + notify + 音频探针
 NSString *HMSilentProbe(void);

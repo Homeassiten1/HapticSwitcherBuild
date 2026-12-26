@@ -43,7 +43,7 @@ echo "$CONSTVALS" > "$B/constvals.txt"
 echo "== 链接（用 swiftc 驱动，自动带上 Swift 运行库）"
 xcrun --sdk iphoneos swiftc -target "$TARGET" -sdk "$SDK" \
   -o "$B/HapticSwitcher" "$B"/*.o \
-  -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework AudioToolbox
 file "$B/HapticSwitcher"
 
 echo "== 组装 .app"

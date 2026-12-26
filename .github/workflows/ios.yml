@@ -14,3 +14,17 @@ jobs:
           name: app
           path: out/HapticSwitcher.app.zip
           if-no-files-found: error
+      - name: build springboard dylib
+        run: |
+          mkdir -p out
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -dynamiclib -fobjc-arc -fmodules -O2 \
+            -framework Foundation -framework UIKit \
+            -o out/HapticSilent.dylib sb/HapticSilent.m
+          ls -l out/HapticSilent.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sb
+          path: out/HapticSilent.dylib
+          if-no-files-found: error
