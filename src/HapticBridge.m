@@ -47,6 +47,8 @@ int HapticBridgeApplyEx(int target, int state, char *code, int codeLen) {
 void HapticBridgeLog(const char *msg) {
     if (!msg) return;
     @autoreleasepool {
-        [[HapticPrefs shared] appendLog:[NSString stringWithFormat:@"%s", msg]];
+        NSString *s = [NSString stringWithUTF8String:msg];
+        if (!s) s = [NSString stringWithFormat:@"%s", msg];
+        [[HapticPrefs shared] appendLog:s];
     }
 }

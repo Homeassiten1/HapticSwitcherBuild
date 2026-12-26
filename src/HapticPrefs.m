@@ -448,8 +448,18 @@ static BOOL IsScalar(id v) {
 // v2.7：给快捷指令用的「带诊断码」写入。后台拉起时进程随时可能被挂起，
 // 所以每一步都同步落盘 + 回读校验，返回明确状态码，屏幕上就能看到结果。
 - (NSString *)writeBoolDetailed:(BOOL)value forToggle:(HapticToggle)toggle {
+    // 快捷指令由系统守护进程拉起，进程可能是 root：root 的 CFPreferences 写的是 /var/root 那份，
+    // Settings / SpringBoard 看的是 mobile(501) 那份，所以先降权到 mobile 再写。
+    uid_t u0 = getuid();
+    int dropped = -1;
+    if (u0 == 0) {
+        setgid(501);
+        dropped = setuid(501);
+    }
+    [self appendLog:[NSString stringWithFormat:@"intent uid %d→%d drop=%d euid=%d",
+                      (int)u0, (int)getuid(), dropped, (int)geteuid()]];
+
     BOOL perm = [self canWritePrefs];
-    [self appendLog:[NSString stringWithFormat:@"intent perm=%d（access 检查，仅作参考，不阻断）", perm]];
     NSDictionary *m = [self learnedMappingForToggle:toggle];
     if (!m) {
         [self appendLog:@"intent FAIL-nokey 没有键映射"];
@@ -460,37 +470,44 @@ static BOOL IsScalar(id v) {
     CFStringRef app = (__bridge CFStringRef)domain;
     CFStringRef k = (__bridge CFStringRef)key;
     CFBooleanRef b = value ? kCFBooleanTrue : kCFBooleanFalse;
+    NSString *path = [kPrefsDir stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
 
-    // 第一步：cfprefsd（Settings/SpringBoard 读的就是这里）
+    // 第一步：cfprefsd（Settings / SpringBoard 读的就是这份缓存）
     CFPreferencesSetAppValue(k, b, app);
     BOOL synced = CFPreferencesAppSynchronize(app);
-    usleep(150000);
+    usleep(200000);
     id v = ReadDomainValue(domain, key);
-    BOOL landed = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
-    [self appendLog:[NSString stringWithFormat:@"intent cfprefs %@.%@=%d sync=%d landed=%d", domain, key, value, synced, landed]];
-    if (landed) {
-        [self postChangeNotifications];
-        usleep(200000);
-        return @"OK-cf";
+    BOOL cfOK = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
+
+    // 第二步：磁盘上那份 plist 的真实值（不靠缓存，直接读文件）
+    BOOL fileOK = NO;
+    NSDictionary *onDisk = [NSDictionary dictionaryWithContentsOfFile:path];
+    id fv = onDisk[key];
+    if (fv) fileOK = ([fv isKindOfClass:[NSNumber class]] ? [fv boolValue] : [fv isEqual:@YES]) == value;
+
+    if (!fileOK) {
+        NSMutableDictionary *plist = onDisk ? onDisk.mutableCopy : [NSMutableDictionary dictionary];
+        plist[key] = @(value);
+        BOOL wrote = [plist writeToFile:path atomically:YES];
+        if (wrote) chown([path fileSystemRepresentation], 501, 501);
+        NSDictionary *re = [NSDictionary dictionaryWithContentsOfFile:path];
+        id rv = re[key];
+        fileOK = rv && (([rv isKindOfClass:[NSNumber class]] ? [rv boolValue] : [rv isEqual:@YES]) == value);
+        [self appendLog:[NSString stringWithFormat:@"intent 磁盘补写 %@.%@=%d wrote=%d file=%d", domain, key, value, wrote, fileOK]];
+        if (wrote) {
+            CFPreferencesSetAppValue(k, b, app);
+            CFPreferencesAppSynchronize(app);
+        }
     }
 
-    // 第二步：直接落盘
-    NSString *path = [kPrefsDir stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
-    NSMutableDictionary *plist = [NSMutableDictionary dictionaryWithContentsOfFile:path];
-    if (!plist) plist = [NSMutableDictionary dictionary];
-    plist[key] = @(value);
-    BOOL wrote = [plist writeToFile:path atomically:YES];
-    [self appendLog:[NSString stringWithFormat:@"intent file %@.%@=%d wrote=%d", domain, key, value, wrote]];
-    if (!wrote) return perm ? @"FAIL-file" : @"FAIL-perm";
+    [self appendLog:[NSString stringWithFormat:@"intent cf=%@ sync=%d file=%d perm=%d",
+                      cfOK ? @"OK" : @"NO", synced, fileOK, perm]];
 
-    CFPreferencesSetAppValue(k, b, app);
-    CFPreferencesAppSynchronize(app);
-    usleep(150000);
-    v = ReadDomainValue(domain, key);
-    landed = [v isKindOfClass:[NSNumber class]] && [v boolValue] == value;
     [self postChangeNotifications];
-    usleep(200000);
-    return landed ? @"OK-file" : (perm ? @"FAIL-readback" : @"FAIL-perm");
+    usleep(250000);
+
+    if (fileOK) return cfOK ? @"OK-cf" : @"OK-file";
+    return perm ? @"FAIL-readback" : @"FAIL-perm";
 }
 
 - (BOOL)writeBool:(BOOL)value forToggle:(HapticToggle)toggle error:(NSString **)error {
