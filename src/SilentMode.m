@@ -36,6 +36,10 @@
 static NSString *const kClsName = @"AVSystemController";
 static const char *const kNotifySilent = "com.apple.mediaexperience.silentmode";
 static const char *const kNotifyRingerState = "com.apple.springboard.ringerstate";
+// SpringBoard 插件（HapticSilent.dylib）的请求/状态文件与 Darwin 通知
+static NSString *const kSBReqPath  = @"/var/mobile/Library/Preferences/com.developlab.hapticswitcher.silentreq";
+static NSString *const kSBStatPath = @"/var/mobile/Library/Preferences/com.developlab.hapticswitcher.silentstatus";
+static const char *const kSBNotify  = "com.developlab.hapticsw.silent";
 
 #pragma mark - 通用
 
@@ -353,6 +357,39 @@ static int HMNotifySetValue(uint64_t v, uint64_t *readback) {
     return (rc == NOTIFY_STATUS_OK) ? 0 : -2;
 }
 
+#pragma mark - ④ SpringBoard 插件（HapticSilent.dylib，TrollFools 注入）
+
+/// 插件是否注入过：状态文件里会有 "loaded"
+static BOOL HMSBInstalled(NSString **stateLine) {
+    NSString *st = [NSString stringWithContentsOfFile:kSBStatPath encoding:NSUTF8StringEncoding error:NULL];
+    if (st && stateLine) *stateLine = st;
+    return (st.length > 0 && [st rangeOfString:@"loaded"].location != NSNotFound);
+}
+
+/// 返回 0 成功 / -1 没装插件 / -2 超时没回应 / -5 插件报失败
+static int HMSBSet(int silent, NSString **detail) {
+    NSString *token = [NSString stringWithFormat:@"%.0f", CFAbsoluteTimeGetCurrent() * 1000.0];
+    NSString *req = [NSString stringWithFormat:@"%d|%@", silent ? 1 : 0, token];
+    NSError *err = nil;
+    if (![req writeToFile:kSBReqPath atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        if (detail) *detail = [NSString stringWithFormat:@"请求文件写不进(%@)", err.localizedDescription ?: @"?"];
+        return -1;
+    }
+    notify_post(kSBNotify);
+
+    for (int i = 0; i < 25; i++) {
+        usleep(100000);
+        NSString *st = [NSString stringWithContentsOfFile:kSBStatPath encoding:NSUTF8StringEncoding error:NULL];
+        if (!st) continue;
+        if ([st rangeOfString:token].location != NSNotFound) {
+            if (detail) *detail = st;
+            return ([st rangeOfString:@"ok=1"].location != NSNotFound) ? 0 : -5;
+        }
+    }
+    if (detail) *detail = @"插件没回应（Darwin 通知没到或 SpringBoard 未注入）";
+    return -2;
+}
+
 int HMSilentSet(int silent, NSString **detail) {
     @autoreleasepool {
         if (detail) *detail = @"";
@@ -364,6 +401,25 @@ int HMSilentSet(int silent, NSString **detail) {
         if (apBefore == want) {
             if (detail) *detail = @"已是目标状态";
             return 0;
+        }
+
+        // ④① 优先：SpringBoard 插件（16.2 上唯一真静音入口）
+        NSString *sbState = nil;
+        if (HMSBInstalled(&sbState)) {
+            NSString *sbDetail = nil;
+            int r0 = HMSBSet(want, &sbDetail);
+            HMLog(@"静音 ④SB插件 返回=%d (%@)", r0, sbDetail ?: @"-");
+            if (r0 == 0) {
+                usleep(200000);
+                int ap = HMSilentAudioProbe();
+                HMLog(@"静音 ④SB插件 后 音频探针=%d", ap);
+                if (ap == want || ap < 0) {   // 探针失败时以插件自报 ok=1 为准
+                    if (detail) *detail = [NSString stringWithFormat:@"SB插件 %@", sbDetail ?: @""];
+                    return 0;
+                }
+            }
+        } else {
+            HMLog(@"静音 ④SB插件 未注入");
         }
 
         // ① AVSystemController
@@ -459,6 +515,13 @@ NSString *HMSilentProbe(void) {
         long long raw = -999;
         int tone = HMToneSilentGet(&raw);
         [s appendFormat:@"tone=%d(raw=%lld) ", tone, raw];
+
+        NSString *sbState = nil;
+        BOOL sbIn = HMSBInstalled(&sbState);
+        [s appendFormat:@"sb=%d ", sbIn ? 1 : 0];
+        if (sbState.length > 0 && sbState.length < 160) {
+            [s appendFormat:@"sbState(%@) ", [sbState stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+        }
 
         [s appendFormat:@"audio=%d", HMSilentAudioProbe()];
         return s;
