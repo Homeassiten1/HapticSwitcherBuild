@@ -1,6 +1,7 @@
 #import <stdio.h>
 #import "HapticBridge.h"
 #import "HapticPrefs.h"
+#import "SilentMode.h"
 
 int HapticBridgeApply(int target, int state) {
     if (target < 0 || target >= HapticToggleCount) return 0;
@@ -57,6 +58,49 @@ int HapticBridgeState(char *buf, int buflen) {
     @autoreleasepool {
         NSString *r = [[HapticPrefs shared] stateReport];
         if (buf && buflen > 0) snprintf(buf, buflen, "%s", r.UTF8String ?: "-");
+        return 1;
+    }
+}
+
+#pragma mark - 静音 / 响铃（AVSystemController）
+
+int HapticBridgeSilentGet(void) {
+    @autoreleasepool {
+        NSString *d = nil;
+        int v = HMSilentGet(&d);
+        HapticPrefs *p = [HapticPrefs shared];
+        [p appendLog:[NSString stringWithFormat:@"silent get=%d (%@)", v, d ?: @"-"]];
+        return v;
+    }
+}
+
+int HapticBridgeSilentSet(int silent, char *code, int codeLen) {
+    @autoreleasepool {
+        HapticPrefs *p = [HapticPrefs shared];
+        [p appendLog:[NSString stringWithFormat:@"intent silent → %@", silent ? @"静音" : @"响铃"]];
+
+        NSString *d = nil;
+        int r = HMSilentSet(silent ? 1 : 0, &d);
+        int now = HMSilentGet(NULL);
+
+        NSString *codeStr = @"OK-silent";
+        if (r == -1) codeStr = @"FAIL-noclass";
+        else if (r == -3) codeStr = @"FAIL-noset";
+        else if (r == -4) codeStr = @"FAIL-reject";
+        else if (r == -5) codeStr = @"FAIL-readback";
+        else if (r != 0) codeStr = @"FAIL-unknown";
+
+        [p appendLog:[NSString stringWithFormat:@"intent silent 结果 %@ (ret=%d read=%d %@)",
+                      codeStr, r, now, d ?: @"-"]];
+        if (code && codeLen > 0) snprintf(code, codeLen, "%s", codeStr.UTF8String ?: "FAIL-unknown");
+        return (r == 0) ? 1 : 0;
+    }
+}
+
+int HapticBridgeSilentReport(char *buf, int buflen) {
+    @autoreleasepool {
+        NSString *s = HMSilentDiagnostics();
+        if (buf && buflen > 0) snprintf(buf, buflen, "%s", s.UTF8String ?: "-");
         return 1;
     }
 }

@@ -124,12 +124,55 @@ struct SystemHapticOffIntent: AppIntent {
 
 // MARK: - 三个一起
 
+// MARK: - 静音 / 响铃（AVSystemController，真 API）
+
+@available(iOS 16.0, *)
+enum SilentRunner {
+    /// 返回 (是否成功, 诊断码)
+    static func set(_ silent: Int32) -> (Bool, String) {
+        var buf = [CChar](repeating: 0, count: 64)
+        let ok = HapticBridgeSilentSet(silent, &buf, 64)
+        let code = String(cString: buf)
+        return (ok != 0, code.isEmpty ? "FAIL-unknown" : code)
+    }
+}
+
+@available(iOS 16.0, *)
+struct SilentModeOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "静音模式 开"
+    static var description = IntentDescription("切到静音：来电与通知不响铃（拨片位置不变）")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let (ok, code) = SilentRunner.set(1)
+        let text = "静音模式 开 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "已切到静音（\(code)）" : "切静音失败：\(code)"))
+    }
+}
+
+@available(iOS 16.0, *)
+struct SilentModeOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "静音模式 关"
+    static var description = IntentDescription("切到响铃：来电与通知正常响铃（拨片位置不变）")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let (ok, code) = SilentRunner.set(0)
+        let text = "静音模式 关 · \(code)"
+        return .result(value: text, dialog: IntentDialog(stringLiteral: ok ? "已切到响铃（\(code)）" : "切响铃失败：\(code)"))
+    }
+}
+
 // MARK: - 自检
 
 @available(iOS 16.0, *)
 struct HapticSelfCheckIntent: AppIntent {
     static var title: LocalizedStringResource = "触感自检"
-    static var description = IntentDescription("读三个触感开关在 cfprefsd / 磁盘 / byHost 三种来源里的真实值")
+    static var description = IntentDescription("读三个触感开关的三种来源真值，并给出静音/响铃通道的诊断")
     static var openAppWhenRun: Bool = false
 
     init() {}
@@ -137,7 +180,13 @@ struct HapticSelfCheckIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         var buf = [CChar](repeating: 0, count: 600)
         _ = HapticBridgeState(&buf, 600)
-        let text = String(cString: buf)
+        let haptic = String(cString: buf)
+
+        var sbuf = [CChar](repeating: 0, count: 900)
+        _ = HapticBridgeSilentReport(&sbuf, 900)
+        let silentReport = String(cString: sbuf)
+
+        let text = haptic + "\n静音 " + silentReport
         return .result(value: text, dialog: IntentDialog(stringLiteral: text))
     }
 }
@@ -147,6 +196,14 @@ struct HapticSelfCheckIntent: AppIntent {
 @available(iOS 16.0, *)
 struct HapticShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: SilentModeOnIntent(),
+                    phrases: ["用 \(.applicationName) 切到静音"],
+                    shortTitle: "静音模式 开",
+                    systemImageName: "speaker.slash")
+        AppShortcut(intent: SilentModeOffIntent(),
+                    phrases: ["用 \(.applicationName) 切到响铃"],
+                    shortTitle: "静音模式 关",
+                    systemImageName: "speaker.wave.2")
         AppShortcut(intent: SystemHapticOnIntent(),
                     phrases: ["用 \(.applicationName) 打开系统触感反馈"],
                     shortTitle: "系统 触感反馈 开",

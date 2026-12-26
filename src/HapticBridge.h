@@ -14,3 +14,14 @@ int HapticBridgeState(char *buf, int buflen);
 
 /// 往 App 日志里写一行（快捷指令上下文用）
 void HapticBridgeLog(const char *msg);
+
+/// 静音 / 响铃（走 AVSystemController → mediaserverd，不写 plist）
+/// 返回 1 静音 / 0 响铃 / -1 取不到
+int HapticBridgeSilentGet(void);
+
+/// 设置静音：0 成功；-1 无类 / -3 无方法 / -4 被拒 / -5 回读不一致
+/// code 里回填 OK-silent / FAIL-noclass / FAIL-noset / FAIL-reject / FAIL-readback
+int HapticBridgeSilentSet(int silent, char *code, int codeLen);
+
+/// 静音诊断（类/实例/方法清单/当前值）写入 buf
+int HapticBridgeSilentReport(char *buf, int buflen);
