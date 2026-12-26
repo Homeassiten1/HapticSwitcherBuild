@@ -261,8 +261,9 @@ static const NSInteger kSilentSwitchTag = 100;
         });
     });
 
-    // 看门狗：3 秒还没回来，就先把界面放开，别让它看起来像卡死
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 看门狗：12 秒还没回来，就先把界面放开，别让它看起来像卡死
+    // （v4.7 多了属性通道 6 个 key 的逐个探测，整体耗时变长）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         MainViewController *me = weakSelf;
         if (!me || !me.silentBusy) return;
         me.silentBusy = NO;

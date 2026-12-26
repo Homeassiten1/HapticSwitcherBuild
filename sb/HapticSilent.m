@@ -1,5 +1,5 @@
 //
-//  HapticSilent.m  (v2)   —— 注入 SpringBoard 的静音组件
+//  HapticSilent.m  (v3)   —— 注入 SpringBoard 的静音组件
 //
 //  真实调用链（从 iOS 18.2 还原代码静态确认，已完整对上）：
 //      控制中心静音按钮  CCUIMuteModule -setSelected:
@@ -9,12 +9,12 @@
 //              → [AVSystemController setSilentMode:untilTime:reason:clientType:]
 //  所以只要在 SpringBoard 进程里拿到 ringerControl 就能真静音，App 进程拿不到。
 //
-//  v2 相对 v1 的改动：
-//  1) 补齐 3 参 setter  -setRingerMuted:withFeedback:reason:（16.x 上可能存在这一版）
-//  2) ringerControl 取不到时，依次退到 SBRingerControl / SBMediaController /
-//     SBControlCenterSystemAgent 三条备用路
-//  3) 把 ringerControl 上所有含 "inger"/"Muted"/"Silent" 的方法名打进状态文件，
-//     一次就能看清 16.2 到底有什么（不用再反复试版本）
+//  v3 相对 v2 的改动：
+//  1) 补 Flipswitch 验证过的取法 [[SBMainWorkspace sharedInstance] ringerControl]
+//     （顺序：app.ringerControl → app KVC → SBMainWorkspace.ringerControl →
+//      SBRingerControl.sharedInstance → SBMediaController）
+//  2) 四级 setter 全都不存在时，最后一手 KVC 写 ringerMuted / setValue:forKey:
+//  3) 方法名摘要放宽到 Ringer/Ring/Mute/Muted/Silent，最多 24 条
 //
 //  通信：App 写请求文件 → Darwin 通知 → 主线程执行 → 写结果文件
 //  加载时只注册通知，绝不调用任何系统类，避免 SpringBoard 启动崩溃。
@@ -66,6 +66,14 @@ static id HMSBRingerControl(NSMutableString *diag) {
         }
     }
     if (!rc) {
+        // Flipswitch 在 iOS 11+ 用的取法：[[SBMainWorkspace sharedInstance] ringerControl]
+        id ws = HMSBCall0((id)NSClassFromString(@"SBMainWorkspace"), @"sharedInstance");
+        if (ws) {
+            rc = HMSBCall0(ws, @"ringerControl");
+            if (rc) HMNote(diag, @"via=SBMainWorkspace.ringerControl ");
+        }
+    }
+    if (!rc) {
         Class c = NSClassFromString(@"SBRingerControl");
         if (c) {
             HMNote(diag, @"via=SBRingerControl.sharedInstance ");
@@ -93,10 +101,12 @@ static NSString *HMSBMethodDigest(id obj) {
         Class c = object_getClass(obj);
         unsigned int n = 0;
         Method *ms = class_copyMethodList(c, &n);
-        for (unsigned int i = 0; i < n && hit.count < 20; i++) {
+        for (unsigned int i = 0; i < n && hit.count < 24; i++) {
             NSString *nm = NSStringFromSelector(method_getName(ms[i]));
             if ([nm rangeOfString:@"inger"].location != NSNotFound ||
+                [nm rangeOfString:@"Ring"].location != NSNotFound ||
                 [nm rangeOfString:@"Muted"].location != NSNotFound ||
+                [nm rangeOfString:@"Mute"].location != NSNotFound ||
                 [nm rangeOfString:@"ilent"].location != NSNotFound) {
                 [hit addObject:nm];
             }
@@ -169,8 +179,23 @@ static NSString *HMSBSet(BOOL want) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(rc, @selector(setRingerMuted:), want);
             HMNote(d, @"api=1arg ");
         } else {
-            [d appendFormat:@"m=[%@] ", HMSBMethodDigest(rc)];
-            return [NSString stringWithFormat:@"FAIL-no-setter %@", d];
+            // 最后一手：KVC 直接写属性（SBSoundDefaults 上 ringerMuted 是 readwrite）
+            BOOL wrote = NO;
+            @try {
+                [rc setValue:@(want) forKey:@"ringerMuted"];
+                wrote = YES;
+                HMNote(d, @"api=KVC.ringerMuted ");
+            } @catch (NSException *e1) {
+                @try {
+                    [rc setValue:@(want) forKey:@"silentModeEnabled"];
+                    wrote = YES;
+                    HMNote(d, @"api=KVC.silentModeEnabled ");
+                } @catch (NSException *e2) {}
+            }
+            if (!wrote) {
+                [d appendFormat:@"m=[%@] ", HMSBMethodDigest(rc)];
+                return [NSString stringWithFormat:@"FAIL-no-setter %@", d];
+            }
         }
     } @catch (NSException *e) {
         return [NSString stringWithFormat:@"EXC-set %@ %@", e.reason, d];
@@ -215,7 +240,7 @@ static void HMSBNotifyCallback(CFNotificationCenterRef center, void *observer,
 
 __attribute__((constructor)) static void HMSBInit(void) {
     // 加载路径只做两件事：写一行"活着"，注册 Darwin 通知。绝不碰系统类。
-    HMSBWrite(@"loaded v2 (ready)");
+    HMSBWrite(@"loaded v3 (ready)");
     @try {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                                         HMSBNotifyCallback, kNotifyName, NULL,

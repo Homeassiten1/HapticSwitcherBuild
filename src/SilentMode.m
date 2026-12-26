@@ -1,5 +1,5 @@
 //
-//  SilentMode.m  (v4.6)
+//  SilentMode.m  (v4.7)
 //  真·静音 / 响铃。
 //
 //  证据链（全部来自真机日志 + GitHub 头文件/反编译）：
@@ -15,11 +15,16 @@
 //                              updateForStartup:(bool);
 //     并把它发布成 notify 状态：com.apple.mediaexperience.silentmode（+ springboard.ringerstate）。
 //
-//  v4.6 只做真静音，**彻底删掉铃声音量那套**（用户明确否决：最低音量只有一格，不是静音）。
-//  写入按三条路依次试，每条都用「音频探针」客观验证是否真的静音了：
+//  v4.7 只做真静音，**彻底删掉铃声音量那套**（用户明确否决：最低音量只有一格，不是静音）。
+//  写入按四条路依次试，每条都用「音频探针」客观验证是否真的静音了：
+//    ④ SpringBoard 插件（HapticSilent.dylib，唯一确定可行的真静音入口）
 //    ① AVSystemController 的 4/3/2/1 参 setSilentMode（16.2 没有，17+ 有）
+//    ①b AVSystemController 的属性通道 setAttribute:forKey:error:
+//        —— 16.2 上这个方法真实存在，SBRingerControl 16.x 的最后一跳很可能就是它。
+//           ring 相关 key 名未标定，v4.7 依次试 RingerMuted / SilentMode / RingerMode /
+//           Mute / SilentModeEnabled / RingMute，每个都"写入→回读→音频探针"三重判定。
 //    ② MediaExperience 的 MXSessionManager（updateSilentModeState / setSilentModeEnabled）
-//    ③ notify 状态 com.apple.mediaexperience.silentmode（两种取值都试，谁让探针变成静音就用谁）
+//    ③ notify 状态 com.apple.mediaexperience.silentmode（两种取值都试）
 //  读状态：真 getter → MXSessionManager.silentModeEnabled → ToneLibrary → 音频探针
 //
 
@@ -323,6 +328,36 @@ static int HMSysCtlSet(int silent, NSString **used) {
     return -1;
 }
 
+/// ①b AVSystemController 的属性通道 setAttribute:forKey:error:
+/// 16.2 上这是唯一真实存在的"写"方法（真机方法表里有），ring 相关 key 未标定 → 逐个试。
+/// 返回 0 = 调用返回 YES（是否真静音交给音频探针判定）；-1 无此方法；-4 调用失败/抛异常
+static int HMSysCtlAttrSet(NSString *key, int silent, NSString **info) {
+    id svc = HMSysCtl();
+    if (!svc) { if (info) *info = [NSString stringWithFormat:@"%@ 无svc", key]; return -1; }
+    SEL s = NSSelectorFromString(@"setAttribute:forKey:error:");
+    if (!HMHas(svc, s, 3)) { if (info) *info = [NSString stringWithFormat:@"%@ 无setAttribute", key]; return -1; }
+
+    int slot[8] = {0};
+    void *ep = slot;
+    BOOL ok = NO;
+    @try {
+        ok = ((BOOL (*)(id, SEL, id, id, void *))objc_msgSend)(svc, s, @(silent ? YES : NO), key, ep);
+    } @catch (NSException *e) {
+        if (info) *info = [NSString stringWithFormat:@"%@ 异常", key];
+        return -4;
+    }
+
+    NSString *rb = @"-";
+    if (HMHas(svc, @selector(attributeForKey:), 1)) {
+        id v = nil;
+        @try { v = ((id (*)(id, SEL, id))objc_msgSend)(svc, @selector(attributeForKey:), key); }
+        @catch (NSException *e) { v = nil; }
+        rb = v ? [NSString stringWithFormat:@"%@", v] : @"nil";
+    }
+    if (info) *info = [NSString stringWithFormat:@"%@ ok=%d rb=%@", key, ok ? 1 : 0, rb];
+    return ok ? 0 : -4;
+}
+
 /// ② MXSessionManager
 static int HMMXSet(int silent, NSString **used) {
     id mx = HMMXShared();
@@ -436,6 +471,23 @@ int HMSilentSet(int silent, NSString **detail) {
             }
         }
 
+        // ①b AVSystemController 的属性通道（16.2 上真实存在的写口，ring key 逐个标定）
+        NSArray *attrKeys = @[@"RingerMuted", @"SilentMode", @"RingerMode",
+                              @"Mute", @"SilentModeEnabled", @"RingMute"];
+        for (NSString *key in attrKeys) {
+            NSString *ainfo = nil;
+            int r1b = HMSysCtlAttrSet(key, want, &ainfo);
+            HMLog(@"静音 ①b属性 %@ 返回=%d", ainfo ?: @"-", r1b);
+            if (r1b != 0) continue;
+            usleep(200000);
+            int ap = HMSilentAudioProbe();
+            HMLog(@"静音 ①b属性(%@) 后 音频探针=%d", key, ap);
+            if (ap == want) {
+                if (detail) *detail = [NSString stringWithFormat:@"属性通道 %@ 生效", key];
+                return 0;
+            }
+        }
+
         // ② MXSessionManager
         used = nil;
         int r2 = HMMXSet(want, &used);
@@ -485,6 +537,9 @@ NSString *HMSilentProbe(void) {
             [s appendFormat:@"%@=%d ", nm, has ? 1 : 0];
         }
         [s appendString:@"] "];
+        [s appendFormat:@"attrSet=%d attrGet=%d ",
+            (svc && HMHas(svc, NSSelectorFromString(@"setAttribute:forKey:error:"), 3)) ? 1 : 0,
+            (svc && HMHas(svc, @selector(attributeForKey:), 1)) ? 1 : 0];
 
         Class mx = HMMXClass();
         [s appendFormat:@"MXcls=%d ", mx ? 1 : 0];
